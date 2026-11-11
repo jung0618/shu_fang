@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../store/local_data_source.dart';
 import '../store/models.dart' show SaveStatus;
 import 'safe_file_writer.dart';
+import 'chapter_draft_store.dart';
 
 enum ChapterSaveProblem { diskChanged, baselineMissing, unavailable }
 
@@ -57,6 +58,20 @@ class ChapterSaveQueue extends ChangeNotifier {
       _drafts[address]?.status ?? SaveStatus.idle;
   ChapterSaveProblem? problemFor(ChapterAddress address) =>
       _drafts[address]?.problem;
+
+  /// A frozen copy for explicit retention; it cannot advance the save baseline.
+  ChapterDraftCapture? captureDraft(ChapterAddress address) {
+    final draft = _drafts[address];
+    if (draft == null) return null;
+    return ChapterDraftCapture(
+      root: address.root,
+      book: address.book,
+      chapter: address.chapter,
+      body: draft.text,
+      baselineSha256: draft.expectedSha256,
+      revision: draft.revision,
+    );
+  }
 
   /// A second read cannot silently rebase an open or unsaved editor. Competing
   /// loads use the first accepted snapshot; a late read never replaces a draft.
