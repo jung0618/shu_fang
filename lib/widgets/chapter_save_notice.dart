@@ -161,7 +161,11 @@ class _ChapterSaveNoticeState extends ConsumerState<ChapterSaveNotice> {
           ),
         ),
         if (_history)
-          ChapterDraftHistory(key: ValueKey(address), address: address),
+          ChapterDraftHistory(
+            key: ValueKey(address),
+            address: address,
+            queue: queue,
+          ),
       ],
     );
     if (!_history) return content;

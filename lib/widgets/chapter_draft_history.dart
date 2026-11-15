@@ -3,11 +3,13 @@ import 'package:flutter/services.dart';
 
 import '../services/chapter_draft_store.dart';
 import '../services/chapter_save_queue.dart';
+import 'chapter_draft_comparison_panel.dart';
 
 /// Keyed by the pane's address; reopening never inserts a copy into the editor.
 class ChapterDraftHistory extends StatefulWidget {
   final ChapterAddress address;
-  const ChapterDraftHistory({super.key, required this.address});
+  final ChapterSaveQueue? queue;
+  const ChapterDraftHistory({super.key, required this.address, this.queue});
 
   @override
   State<ChapterDraftHistory> createState() => _ChapterDraftHistoryState();
@@ -19,6 +21,7 @@ class _ChapterDraftHistoryState extends State<ChapterDraftHistory> {
   String? _error;
   bool _busy = true;
   int _generation = 0;
+  bool _comparing = false;
 
   @override
   void initState() {
@@ -40,6 +43,7 @@ class _ChapterDraftHistoryState extends State<ChapterDraftHistory> {
       _page = null;
       _selected = null;
       _error = null;
+      _comparing = false;
     });
     try {
       final page = await ChapterDraftStore.list(
@@ -68,6 +72,7 @@ class _ChapterDraftHistoryState extends State<ChapterDraftHistory> {
       _busy = true;
       _selected = null;
       _error = null;
+      _comparing = false;
     });
     try {
       // Reread before both viewing and copying; stale list rows are not proof.
@@ -170,6 +175,22 @@ class _ChapterDraftHistoryState extends State<ChapterDraftHistory> {
                 icon: const Icon(Icons.copy_outlined, size: 16),
                 label: const Text('复制这份草稿'),
               ),
+              if (widget.queue != null) ...[
+                TextButton.icon(
+                  onPressed:
+                      _busy
+                          ? null
+                          : () => setState(() => _comparing = !_comparing),
+                  icon: const Icon(Icons.compare_arrows_outlined, size: 16),
+                  label: Text(_comparing ? '收起差异预览' : '与当前正文比较'),
+                ),
+                if (_comparing)
+                  ChapterDraftComparisonPanel(
+                    address: address,
+                    queue: widget.queue!,
+                    entry: selected,
+                  ),
+              ],
             ],
             TextButton(
               onPressed:
@@ -177,7 +198,10 @@ class _ChapterDraftHistoryState extends State<ChapterDraftHistory> {
                       ? null
                       : selected == null
                       ? _load
-                      : () => setState(() => _selected = null),
+                      : () => setState(() {
+                        _selected = null;
+                        _comparing = false;
+                      }),
               child: Text(selected == null ? '重新读取' : '返回草稿列表'),
             ),
           ],
