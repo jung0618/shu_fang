@@ -229,6 +229,7 @@ void main() {
     await queue.load(address);
     queue.stage(address, edited);
     await queue.flush(address);
+    await queue.flushAutomaticDraft(address);
     queue.releaseSavedDrafts();
     await file.writeAsString('之后的外部版本');
     expect(await queue.load(address), '之后的外部版本');
@@ -311,6 +312,8 @@ void main() {
         expect(queue.problemFor(address), ChapterSaveProblem.diskChanged);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
+        disposeQueue();
+        disposeQueue = () {};
       },
     );
   }

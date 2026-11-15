@@ -67,6 +67,7 @@ class _ChapterSaveNoticeState extends ConsumerState<ChapterSaveNotice> {
     final queue = ref.watch(chapterSaveQueueProvider);
     final problem = queue.problemFor(address);
     final capture = queue.captureDraft(address);
+    final automatic = queue.automaticStatusFor(address);
     final message = switch (problem) {
       ChapterSaveProblem.diskChanged => '磁盘正文已变化，已阻止覆盖。请先复制当前正文，再核对外部版本。',
       ChapterSaveProblem.baselineMissing =>
@@ -78,6 +79,24 @@ class _ChapterSaveNoticeState extends ConsumerState<ChapterSaveNotice> {
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (automatic != AutomaticDraftStatus.none)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Text(
+              switch (automatic) {
+                AutomaticDraftStatus.retained => '当前文字已保留本机自动副本；章节保存状态另行核对。',
+                AutomaticDraftStatus.failed => '本机自动副本未能确认，请手动保留或复制当前文字。',
+                AutomaticDraftStatus.writing => '正在保留本机自动副本…',
+                _ => '当前修改等待保留本机自动副本…',
+              },
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color:
+                    automatic == AutomaticDraftStatus.failed
+                        ? colors.error
+                        : null,
+              ),
+            ),
+          ),
         if (problem != null)
           Container(
             width: double.infinity,
@@ -89,7 +108,9 @@ class _ChapterSaveNoticeState extends ConsumerState<ChapterSaveNotice> {
                 Text(message, style: TextStyle(color: colors.onErrorContainer)),
                 const SizedBox(height: 6),
                 Text(
-                  _retainedRevision == capture?.revision &&
+                  automatic == AutomaticDraftStatus.retained
+                      ? '当前文字已有本机自动副本；正文保存问题仍需核对。'
+                      : _retainedRevision == capture?.revision &&
                           _retainedRevision != null
                       ? '此版本已明确保留到本机，可在“查看本机草稿”中找回；正文保存问题仍需核对。'
                       : _retainedRevision != null

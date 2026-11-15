@@ -76,6 +76,7 @@ class _ChapterDraftHistoryState extends State<ChapterDraftHistory> {
         book: address.book,
         chapter: address.chapter,
         id: entry.id,
+        automaticSlot: entry.automaticSlot,
       );
       if (draft.bodySha256 != entry.bodySha256 ||
           draft.baselineSha256 != entry.baselineSha256) {
@@ -137,17 +138,23 @@ class _ChapterDraftHistoryState extends State<ChapterDraftHistory> {
               if (page.limited) const Text('仅扫描部分文件并展示至多 20 份，不保证包含全部最新草稿。'),
               if (page.invalid > 0)
                 Text('本次有 ${page.invalid} 份文件未通过校验，未作为可恢复正文展示。'),
-              if (page.drafts.isEmpty) const Text('没有可查看的本机草稿。仅显示曾明确保留的副本。'),
+              if (page.drafts.isEmpty)
+                const Text('没有可查看的本机草稿。仅显示已通过校验的手动或自动副本。'),
               for (final entry in page.drafts)
                 TextButton(
                   onPressed: _busy ? null : () => _open(entry),
                   child: Text(
-                    '${entry.capturedAt.toLocal()} · ${entry.body.length} 字符单位',
+                    '${entry.capturedAt.toLocal()} · ${entry.automaticSlot == null ? '手动' : '自动'} · ${entry.body.length} 字符单位',
                   ),
                 ),
             ],
             if (selected != null) ...[
               Text('保留时间：${selected.capturedAt.toLocal()}'),
+              Text(
+                selected.automaticSlot == null
+                    ? '手动保留的副本，不参与自动轮换。'
+                    : '自动副本，每章至多 5 份，较旧的自动副本会轮换。',
+              ),
               Text(
                 selected.baselineSha256 == null
                     ? '原磁盘版本未知。'

@@ -9,6 +9,8 @@ import 'chapter_draft_store.dart';
 
 enum ChapterSaveProblem { diskChanged, baselineMissing, unavailable }
 
+enum AutomaticDraftStatus { none, pending, writing, retained, failed }
+
 /// An immutable address, captured before asynchronous work or navigation.
 @immutable
 class ChapterAddress {
@@ -36,6 +38,10 @@ class _Draft {
   Future<bool>? running;
   String? expectedSha256;
   ChapterSaveProblem? problem;
+  Timer? automaticTimer, automaticDeadline;
+  Future<bool>? automaticRunning;
+  int? automaticRevision, automaticFailedRevision;
+  bool automaticRequested = false;
   _Draft(this.text);
 
   _Draft.loaded(TextFileSnapshot snapshot)
@@ -48,6 +54,17 @@ class _Draft {
 /// Owns drafts independently of editor widgets. Failed writes remain retryable;
 /// switching a tab cannot redirect a pending write to another chapter.
 class ChapterSaveQueue extends ChangeNotifier {
+  final Duration automaticDelay;
+  final Duration automaticMaxWait;
+  final Future<RetainedChapterDraft> Function(ChapterDraftCapture)
+  _retainAutomatic;
+  ChapterSaveQueue({
+    this.automaticDelay = const Duration(seconds: 3),
+    this.automaticMaxWait = const Duration(seconds: 15),
+    Future<RetainedChapterDraft> Function(ChapterDraftCapture)?
+    automaticRetainer,
+  }) : _retainAutomatic =
+           automaticRetainer ?? ChapterDraftStore.retainAutomatic;
   final Map<ChapterAddress, _Draft> _drafts = {};
   final Map<Object, Future<bool> Function()> _flushers = {};
   bool _disposed = false;
@@ -58,6 +75,81 @@ class ChapterSaveQueue extends ChangeNotifier {
       _drafts[address]?.status ?? SaveStatus.idle;
   ChapterSaveProblem? problemFor(ChapterAddress address) =>
       _drafts[address]?.problem;
+
+  AutomaticDraftStatus automaticStatusFor(ChapterAddress address) {
+    final draft = _drafts[address];
+    if (draft == null || !draft.automaticRequested) {
+      return AutomaticDraftStatus.none;
+    }
+    if (draft.automaticRunning != null) return AutomaticDraftStatus.writing;
+    if (draft.automaticRevision == draft.revision) {
+      return AutomaticDraftStatus.retained;
+    }
+    if (draft.automaticFailedRevision == draft.revision) {
+      return AutomaticDraftStatus.failed;
+    }
+    return AutomaticDraftStatus.pending;
+  }
+
+  void _scheduleAutomatic(ChapterAddress address, _Draft draft) {
+    if (_disposed ||
+        draft.automaticFailedRevision == draft.revision ||
+        draft.automaticRevision == draft.revision) {
+      return;
+    }
+    draft.automaticTimer?.cancel();
+    draft.automaticTimer = Timer(
+      automaticDelay,
+      () => flushAutomaticDraft(address),
+    );
+    draft.automaticDeadline ??= Timer(
+      automaticMaxWait,
+      () => flushAutomaticDraft(address),
+    );
+  }
+
+  /// A failure is not retried for the same revision. New edits schedule a new
+  /// capture; explicit manual retention remains separate and immutable.
+  Future<bool> flushAutomaticDraft(ChapterAddress address) {
+    final draft = _drafts[address];
+    if (draft == null || !draft.automaticRequested) return Future.value(true);
+    draft.automaticTimer?.cancel();
+    draft.automaticTimer = null;
+    draft.automaticDeadline?.cancel();
+    draft.automaticDeadline = null;
+    if (draft.automaticRunning != null) return draft.automaticRunning!;
+    if (draft.automaticRevision == draft.revision) return Future.value(true);
+    if (_disposed || draft.automaticFailedRevision == draft.revision) {
+      return Future.value(false);
+    }
+    final capture = captureDraft(address)!;
+    final operation = _preserveAutomatic(draft, capture);
+    draft.automaticRunning = operation;
+    _changed();
+    operation.then((_) {
+      draft.automaticRunning = null;
+      if (draft.revision != capture.revision) {
+        _scheduleAutomatic(address, draft);
+      }
+      _changed();
+    });
+    return operation;
+  }
+
+  Future<bool> _preserveAutomatic(
+    _Draft draft,
+    ChapterDraftCapture capture,
+  ) async {
+    try {
+      await _retainAutomatic(capture);
+      draft.automaticRevision = capture.revision;
+      draft.automaticFailedRevision = null;
+      return true;
+    } catch (_) {
+      draft.automaticFailedRevision = capture.revision;
+      return false;
+    }
+  }
 
   /// A frozen copy for explicit retention; it cannot advance the save baseline.
   ChapterDraftCapture? captureDraft(ChapterAddress address) {
@@ -90,7 +182,10 @@ class ChapterSaveQueue extends ChangeNotifier {
   }
 
   void stage(ChapterAddress address, String text) {
+    if (_disposed) return;
+    final isNew = !_drafts.containsKey(address);
     final draft = _drafts.putIfAbsent(address, () => _Draft(text));
+    final changed = isNew || draft.text != text;
     if (draft.text != text) {
       draft.text = text;
       draft.revision++;
@@ -106,6 +201,10 @@ class ChapterSaveQueue extends ChangeNotifier {
       draft.timer = Timer(const Duration(seconds: 2), () {
         flush(address);
       });
+    }
+    if (changed) {
+      draft.automaticRequested = true;
+      _scheduleAutomatic(address, draft);
     }
     _changed();
   }
@@ -176,7 +275,21 @@ class ChapterSaveQueue extends ChangeNotifier {
       ..._drafts.keys.toList().map(flush),
       ..._flushers.values.toList().map((flush) => flush()),
     ]);
-    return results.every((ok) => ok);
+    final copies = <bool>[];
+    for (final address in _drafts.keys.toList()) {
+      var ok = await flushAutomaticDraft(address);
+      final draft = _drafts[address];
+      // Include edits made while an older capture was finishing.
+      while (ok &&
+          draft != null &&
+          draft.automaticRequested &&
+          draft.automaticRevision != draft.revision &&
+          !_disposed) {
+        ok = await flushAutomaticDraft(address);
+      }
+      copies.add(ok);
+    }
+    return results.every((ok) => ok) && copies.every((ok) => ok);
   }
 
   void registerFlusher(Object owner, Future<bool> Function() flush) {
@@ -189,10 +302,16 @@ class ChapterSaveQueue extends ChangeNotifier {
   /// active drafts remain available; this never discards an unsaved revision.
   void releaseSavedDrafts() {
     _drafts.removeWhere((address, draft) {
-      if (draft.running != null || draft.savedRevision != draft.revision) {
+      if (draft.running != null ||
+          draft.savedRevision != draft.revision ||
+          draft.automaticRunning != null ||
+          (draft.automaticRequested &&
+              draft.automaticRevision != draft.revision)) {
         return false;
       }
       draft.timer?.cancel();
+      draft.automaticTimer?.cancel();
+      draft.automaticDeadline?.cancel();
       return true;
     });
     _changed();
@@ -214,6 +333,8 @@ class ChapterSaveQueue extends ChangeNotifier {
     _disposed = true;
     for (final draft in _drafts.values) {
       draft.timer?.cancel();
+      draft.automaticTimer?.cancel();
+      draft.automaticDeadline?.cancel();
     }
     super.dispose();
   }

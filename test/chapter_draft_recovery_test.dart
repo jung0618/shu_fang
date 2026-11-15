@@ -107,7 +107,7 @@ void main() {
       expect(queue.problemFor(address), ChapterSaveProblem.diskChanged);
     },
   );
-  test('no automatic retention or reconstruction of old drafts', () async {
+  test('staging does not synchronously fabricate a retained copy', () async {
     queue.stage(address, draft);
     await queue.flush(address);
     expect((await list()).drafts, isEmpty);
@@ -297,6 +297,8 @@ void main() {
     expect(activeQueue.draftFor(address), '继续编辑');
     expect(activeQueue.problemFor(address), ChapterSaveProblem.baselineMissing);
     await tester.pumpWidget(const SizedBox());
+    disposeQueue();
+    disposeQueue = () {};
   });
   testWidgets('failed retention keeps memory and does not claim success', (
     tester,
@@ -324,6 +326,8 @@ void main() {
     expect(queue.draftFor(address), draft);
     expect(queue.problemFor(address), ChapterSaveProblem.baselineMissing);
     await tester.pumpWidget(const SizedBox());
+    disposeQueue();
+    disposeQueue = () {};
   });
   testWidgets('late retention result cannot mark another pane as retained', (
     tester,
@@ -361,6 +365,8 @@ void main() {
     expect(queue.draftFor(next), '另一章草稿');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+    disposeQueue();
+    disposeQueue = () {};
   });
   testWidgets(
     'readonly history rechecks before copy and clears on address switch',
@@ -419,6 +425,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('没有可查看'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
+      disposeQueue();
+      disposeQueue = () {};
     },
   );
 }
