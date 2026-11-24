@@ -234,7 +234,6 @@ class _ChapterEditorState extends ConsumerState<_ChapterEditor> {
     ref.read(activeHighlightColorProvider.notifier).state = null;
     // D50-4 (M6): 清空待插入文本, 避免旧章 pendingInsert 注入新章
     ref.read(pendingInsertProvider.notifier).state = null;
-    ref.read(pendingChapterRestoreProvider.notifier).state = null;
     // D50-7 (M4): 清空 editorTextProvider, 避免旧章字数触发里程碑鼓励气泡
     ref.read(editorTextProvider.notifier).state = '';
     // D50-10 (L3): 清空旧章审阅结果, 避免新章误展示
@@ -282,17 +281,6 @@ class _ChapterEditorState extends ConsumerState<_ChapterEditor> {
   @override
   Widget build(BuildContext context) {
     final b = Theme.of(context).brightness;
-    ref.listen(pendingChapterRestoreProvider, (_, next) {
-      if (!widget.isSplit &&
-          next != null &&
-          next.address.root == localDataSource.storageRoot &&
-          next.address.book == widget.book &&
-          next.address.chapter == widget.chapter) {
-        // A delayed annotation read must not reapply offsets from before the
-        // restored text replaced this document.
-        _highlightsReadVersion++;
-      }
-    });
     if (widget.chapter == null || widget.book == null) {
       return Center(
         child: EmptyState(
@@ -395,6 +383,9 @@ class _ChapterEditorState extends ConsumerState<_ChapterEditor> {
                                       isSplit: widget.isSplit,
                                       saveBook: widget.book,
                                       saveChapter: widget.chapter,
+                                      onChapterRestored: () {
+                                        _highlightsReadVersion++;
+                                      },
                                     )),
                       ),
                     ],
@@ -492,6 +483,7 @@ class _EditorTextField extends ConsumerStatefulWidget {
   final bool isSplit;
   final String? saveBook;
   final String? saveChapter;
+  final VoidCallback onChapterRestored;
   const _EditorTextField({
     super.key,
     required this.initialText,
@@ -499,6 +491,7 @@ class _EditorTextField extends ConsumerStatefulWidget {
     this.isSplit = false,
     this.saveBook,
     this.saveChapter,
+    required this.onChapterRestored,
   });
 
   @override
@@ -510,6 +503,7 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
   late final UndoHistoryController _undoCtrl;
   late final FocusNode _focus;
   late final ChapterAddress _address;
+  VoidCallback? _unregisterEditor;
   List<Map<String, dynamic>>? _pendingHighlights;
   // T-14: 高亮持久化防抖 timer (1 秒无变化后写盘)
   Timer? _highlightSaveTimer;
@@ -540,11 +534,18 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
     if (!widget.isSplit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          ref.read(editorUndoControllerProvider.notifier).state = _undoCtrl;
-          ref.read(editorControllerProvider.notifier).state = (
-            address: _address,
-            controller: _ctrl,
-          );
+          final undo = ref.read(editorUndoControllerProvider.notifier);
+          final editor = ref.read(editorControllerProvider.notifier);
+          undo.state = _undoCtrl;
+          editor.state = (address: _address, controller: _ctrl);
+          _unregisterEditor = () {
+            if (undo.mounted && identical(undo.state, _undoCtrl)) {
+              undo.state = null;
+            }
+            if (editor.mounted && identical(editor.state?.controller, _ctrl)) {
+              editor.state = null;
+            }
+          };
         }
       });
     }
@@ -653,14 +654,8 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
     _flushHighlights().then((ok) {
       if (ok) chapterSaveQueue.unregisterFlusher(this);
     });
-    final undo = ref.read(editorUndoControllerProvider.notifier);
-    final editor = ref.read(editorControllerProvider.notifier);
-    scheduleMicrotask(() {
-      if (undo.mounted && undo.state == _undoCtrl) undo.state = null;
-      if (editor.mounted && editor.state?.controller == _ctrl) {
-        editor.state = null;
-      }
-    });
+    final unregister = _unregisterEditor;
+    if (unregister != null) scheduleMicrotask(unregister);
     _ctrl.dispose();
     _undoCtrl.dispose();
     _focus.dispose();
@@ -722,7 +717,15 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
       ref.read(pendingInsertProvider.notifier).state = null;
     });
     ref.listen(pendingChapterRestoreProvider, (_, next) {
-      if (next == null || next.address != _address || widget.isSplit) return;
+      if (next == null ||
+          next.address != _address ||
+          !identical(next.controller, _ctrl) ||
+          widget.isSplit ||
+          !_ctrl.value.composing.isCollapsed) {
+        return;
+      }
+      // Discard any pending annotation read for the text being replaced.
+      widget.onChapterRestored();
       _ctrl.value = TextEditingValue(
         text: next.text,
         selection: const TextSelection.collapsed(offset: 0),
@@ -731,12 +734,13 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
       // than rendering marks against unrelated positions in the restored text.
       ref.read(highlightsProvider.notifier).state = [];
       ref.read(sameWordHighlightsProvider.notifier).state = [];
+      ref.read(activeHighlightColorProvider.notifier).state = null;
       ref.read(reviewResultProvider.notifier).state = null;
       ref.read(activeReviewQuestionsProvider.notifier).state = [];
       ref.read(editorTextProvider.notifier).state = next.text;
       updateWordCountDebounced(ref, next.text);
       _scheduleAutoSave();
-      ref.read(pendingChapterRestoreProvider.notifier).state = null;
+      next.onApplied();
     });
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: S.xxl, vertical: S.lg),
@@ -816,8 +820,13 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
     // 性能优化 UI-2-2: 大文本时走 Isolate 异步扫描, 避免阻塞主线程
     // 先显示主高亮, 相同词扫描完成后异步追加
     ref.read(sameWordHighlightsProvider.notifier).state = [];
-    HighlightParser.findSameWordsAsync(_ctrl.text, selected).then((sameWords) {
-      if (!mounted) return; // widget 已销毁则丢弃
+    final sourceText = _ctrl.text;
+    HighlightParser.findSameWordsAsync(sourceText, selected).then((sameWords) {
+      if (!mounted ||
+          _ctrl.text != sourceText ||
+          !ref.read(highlightsProvider).contains(highlights.last)) {
+        return;
+      }
       final currentHighlights = [...ref.read(highlightsProvider)];
       // 移除之前的 same- 前缀高亮, 避免重复
       currentHighlights.removeWhere((h) => h.id.startsWith('hl-same-'));

@@ -12,7 +12,11 @@ import 'package:shufang_flutter/services/chapter_save_queue.dart';
 
 ProviderContainer testContainer() => ProviderContainer(
   overrides: [
-    chapterSaveQueueProvider.overrideWith((ref) => ChapterSaveQueue()),
+    chapterSaveQueueProvider.overrideWith((ref) {
+      final queue = ChapterSaveQueue();
+      ref.onDispose(queue.dispose);
+      return queue;
+    }),
     storageRootProvider.overrideWithValue('isolated-test-root'),
   ],
 );

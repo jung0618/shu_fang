@@ -1,12 +1,9 @@
-import 'dart:io';
-
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../store/local_data_source.dart';
 import 'chapter_draft_store.dart';
+import 'chapter_recovery.dart';
 import 'chapter_save_queue.dart';
-import 'storage_paths.dart';
 import 'writing_candidate.dart' show CandidateDifference;
 
 /// A point-in-time comparison, never an editor replacement or save authority.
@@ -34,7 +31,7 @@ class ChapterDraftComparison extends ChangeNotifier {
     @visibleForTesting Future<String?> Function(ChapterAddress)? diskReader,
   }) : current = queue.captureDraft(address),
        _session = localDataSource.sessionRevision,
-       _diskReader = diskReader ?? _readDiskSha256 {
+       _diskReader = diskReader ?? ChapterRecovery.readDiskSha256 {
     queue.addListener(_check);
     localDataSource.sessionChanges.addListener(_check);
   }
@@ -103,36 +100,6 @@ class ChapterDraftComparison extends ChangeNotifier {
     }
     loading = false;
     notifyListeners();
-  }
-
-  static Future<String?> _readDiskSha256(ChapterAddress address) async {
-    if (!StoragePaths.validName(address.book) ||
-        !StoragePaths.validName(address.chapter)) {
-      return null;
-    }
-    if (await FileSystemEntity.type(address.root, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      return null;
-    }
-    var path = await Directory(address.root).resolveSymbolicLinks();
-    for (final part in ['books', address.book, 'chapters']) {
-      path = '$path${Platform.pathSeparator}$part';
-      if (await FileSystemEntity.type(path, followLinks: false) !=
-              FileSystemEntityType.directory ||
-          await Directory(path).resolveSymbolicLinks() != path) {
-        return null;
-      }
-    }
-    final file = File('$path${Platform.pathSeparator}${address.chapter}.md');
-    if (await FileSystemEntity.type(file.path, followLinks: false) !=
-        FileSystemEntityType.file) {
-      return null;
-    }
-    const maxBytes = 4 * 1024 * 1024;
-    final bytes = await file
-        .openRead(0, maxBytes + 1)
-        .fold<List<int>>(<int>[], (all, part) => all..addAll(part));
-    return bytes.length > maxBytes ? null : sha256.convert(bytes).toString();
   }
 
   @override

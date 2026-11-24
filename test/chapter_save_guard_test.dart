@@ -146,7 +146,10 @@ void main() {
           storageRootProvider.overrideWithValue(root.path),
         ],
       );
-      disposeQueue = container.dispose;
+      disposeQueue = () {
+        container.dispose();
+        queue.dispose();
+      };
       final subscription = container.listen(
         chapterContentProvider('${address.book}:${address.chapter}'),
         (_, __) {},
@@ -278,7 +281,10 @@ void main() {
         final container = ProviderContainer(
           overrides: [chapterSaveQueueProvider.overrideWith((ref) => queue)],
         );
-        disposeQueue = container.dispose;
+        disposeQueue = () {
+          container.dispose();
+          queue.dispose();
+        };
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,

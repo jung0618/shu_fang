@@ -32,6 +32,7 @@ void main() {
       comparison.dispose();
     }
     comparisons.clear();
+    await queue.flushAll(); // Finish any writes before removing the fixture.
     queue.dispose();
     localDataSource.clearUser();
     await root.delete(recursive: true); // Dedicated generated test fixture.

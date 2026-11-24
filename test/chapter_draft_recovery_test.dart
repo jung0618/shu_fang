@@ -278,7 +278,10 @@ void main() {
     final container = ProviderContainer(
       overrides: [chapterSaveQueueProvider.overrideWith((ref) => activeQueue)],
     );
-    disposeQueue = container.dispose;
+    disposeQueue = () {
+      container.dispose();
+      activeQueue.dispose();
+    };
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
@@ -311,7 +314,10 @@ void main() {
     final container = ProviderContainer(
       overrides: [chapterSaveQueueProvider.overrideWith((ref) => queue)],
     );
-    disposeQueue = container.dispose;
+    disposeQueue = () {
+      container.dispose();
+      queue.dispose();
+    };
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
@@ -340,7 +346,10 @@ void main() {
     final container = ProviderContainer(
       overrides: [chapterSaveQueueProvider.overrideWith((ref) => queue)],
     );
-    disposeQueue = container.dispose;
+    disposeQueue = () {
+      container.dispose();
+      queue.dispose();
+    };
     Future<void> pump(ChapterAddress current) => tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,

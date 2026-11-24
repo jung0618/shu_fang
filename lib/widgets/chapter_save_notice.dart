@@ -3,7 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/chapter_save_queue.dart';
 import '../services/chapter_draft_store.dart';
-import '../store/editor_store.dart' show chapterSaveQueueProvider;
+import '../store/editor_store.dart'
+    show chapterSaveChangesProvider, chapterSaveQueueProvider;
 import 'chapter_draft_history.dart';
 
 /// Shown for the actual pane's address, including split editors.
@@ -64,7 +65,7 @@ class _ChapterSaveNoticeState extends ConsumerState<ChapterSaveNotice> {
   @override
   Widget build(BuildContext context) {
     final address = widget.address;
-    final queue = ref.watch(chapterSaveQueueProvider);
+    final queue = ref.watch(chapterSaveChangesProvider);
     final problem = queue.problemFor(address);
     final capture = queue.captureDraft(address);
     final automatic = queue.automaticStatusFor(address);

@@ -23,7 +23,7 @@ class MultiBufferBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final buffers = ref.watch(openBuffersProvider);
-    final queue = ref.watch(chapterSaveQueueProvider);
+    final queue = ref.watch(chapterSaveChangesProvider);
     final root = ref.watch(storageRootProvider);
     final activeIdx = ref.watch(activeBufferIndexProvider);
     final splitChapter = ref.watch(splitChapterProvider);

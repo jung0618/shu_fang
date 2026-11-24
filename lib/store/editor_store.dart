@@ -33,10 +33,18 @@ final currentBookProvider = StateProvider<String?>((ref) => null);
 /// 当前选中的章节 ID
 final currentChapterProvider = StateProvider<String?>((ref) => null);
 
-/// Drafts outlive editor widgets; file reads retain error/loading information.
-final chapterSaveQueueProvider = ChangeNotifierProvider<ChapterSaveQueue>(
+/// The process owns the queue so drafts survive replacement of a ProviderScope.
+final chapterSaveQueueProvider = Provider<ChapterSaveQueue>(
   (ref) => chapterSaveQueue,
 );
+
+final chapterSaveChangesProvider = Provider<ChapterSaveQueue>((ref) {
+  final queue = ref.watch(chapterSaveQueueProvider);
+  final changed = ref.notifyListeners;
+  queue.addListener(changed);
+  ref.onDispose(() => queue.removeListener(changed));
+  return queue;
+});
 
 final storageRootProvider = Provider<String>((ref) {
   ref.watch(currentWorkspaceProvider);
@@ -125,7 +133,7 @@ final editorTextProvider = StateProvider<String>((ref) => '');
 
 /// Only the selected document's latest revision may display "saved".
 final saveStatusProvider = Provider<SaveStatus>((ref) {
-  final queue = ref.watch(chapterSaveQueueProvider);
+  final queue = ref.watch(chapterSaveChangesProvider);
   final book = ref.watch(currentBookProvider);
   final chapter = ref.watch(currentChapterProvider);
   if (book == null || chapter == null) return SaveStatus.idle;
@@ -291,8 +299,14 @@ final pendingInsertProvider = StateProvider<String?>((ref) => null);
 
 /// An explicit, chapter-scoped replacement requested by the recovery dialog.
 /// The editor consumes it through its own controller and normal save queue.
-final pendingChapterRestoreProvider =
-    StateProvider<({ChapterAddress address, String text})?>((ref) => null);
+final pendingChapterRestoreProvider = StateProvider<
+  ({
+    ChapterAddress address,
+    TextEditingController controller,
+    String text,
+    void Function() onApplied,
+  })?
+>((ref) => null);
 
 // ============================================================
 // AI 快速操作状态 (T-8/T-3/T-4: 4 按钮真调用)

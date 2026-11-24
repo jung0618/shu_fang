@@ -353,6 +353,7 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       } finally {
         container.dispose();
+        queue.dispose();
       }
     },
   );

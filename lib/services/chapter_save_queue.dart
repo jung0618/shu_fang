@@ -75,6 +75,7 @@ class ChapterSaveQueue extends ChangeNotifier {
       _drafts[address]?.status ?? SaveStatus.idle;
   ChapterSaveProblem? problemFor(ChapterAddress address) =>
       _drafts[address]?.problem;
+  bool isWriting(ChapterAddress address) => _drafts[address]?.running != null;
 
   AutomaticDraftStatus automaticStatusFor(ChapterAddress address) {
     final draft = _drafts[address];
