@@ -291,12 +291,32 @@ void main() {
       final env = config.launchEnvironment(
         directory.path,
         client.endpoint,
-        inherited: {'HERMES_PRIVATE_ROOT': 'explicit-legacy-data'},
+        inherited: {
+          'Hermes_Private_Root': 'explicit-legacy-data',
+          'HERMES_TRAINING_DIR': 'old-training-directory',
+          'NOVEL_CORE_ROOT': 'old-training-root',
+          'SHUFANG_STORAGE_ROOT': 'other-workspace',
+          'SHUFANG_IDE_MANAGED': '0',
+          'HERMES_ENV': 'private',
+          'HERMES_ENABLE_TRAINING': 'true',
+          'SystemRoot': 'fixture-system',
+        },
       );
       expect(env['HERMES_STORAGE_ROOT'], directory.absolute.path);
+      expect(env['SHUFANG_STORAGE_ROOT'], directory.absolute.path);
+      expect(env['SHUFANG_IDE_MANAGED'], '1');
       expect(env['HERMES_ENGINE_PORT'], '${server.port}');
-      expect(env['HERMES_PRIVATE_ROOT'], 'explicit-legacy-data');
-      expect(env.containsKey('HERMES_ENV'), isFalse);
+      expect(env['SystemRoot'], 'fixture-system');
+      expect(
+        env.keys.map((key) => key.toUpperCase()).toSet().intersection({
+          'HERMES_PRIVATE_ROOT',
+          'HERMES_TRAINING_DIR',
+          'NOVEL_CORE_ROOT',
+          'HERMES_ENABLE_TRAINING',
+          'HERMES_ENV',
+        }),
+        isEmpty,
+      );
     },
   );
 

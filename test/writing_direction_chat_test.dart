@@ -106,7 +106,7 @@ void main() {
   }
 
   testWidgets(
-    'chat reloads revoked choices, retains visible history, and prevents double send',
+    'chat sends recalled evidence, reloads revoked choices, and prevents double send',
     (tester) async {
       await tester.runAsync(
         () => HttpOverrides.runWithHttpOverrides(() async {
@@ -158,7 +158,10 @@ void main() {
             request.response.write('data: [DONE]\n\n');
             await request.response.close();
           });
-          final controller = TextEditingController(text: fixturePassage);
+          const firstQuestion = '请看「墨契」的原句';
+          final controller = TextEditingController(
+            text: '早段合成线索：墨契放进盒子。${'仅供离线测试的正文。' * 2400}最后一句。',
+          );
           try {
             await PrefsController.update(
               UserPrefs(
@@ -174,13 +177,16 @@ void main() {
               ),
             );
             final ref = await mountChat(tester, controller);
-            await tester.enterText(find.byType(TextField), '请看原句');
+            await tester.enterText(find.byType(TextField), firstQuestion);
             await tester.tap(find.byTooltip('发送'));
             await tester.tap(find.byTooltip('发送'));
             await waitForReply(tester, ref, 2);
             expect(requests, hasLength(1));
             expect(jsonEncode(requests.first), contains('让动作承担情绪。'));
             expect(jsonEncode(requests.first), contains('争执中保留人物的沉默'));
+            expect(jsonEncode(requests.first), contains('墨契放进盒子'));
+            expect(jsonEncode(requests.first), contains('最后一句'));
+            expect(find.textContaining('含当前章前文命中片段及章末'), findsOneWidget);
 
             await WritingPreferenceStore.revoke(
               root: root.path,
@@ -193,7 +199,7 @@ void main() {
             await waitForReply(tester, ref, 4);
             expect(requests, hasLength(2));
             expect(jsonEncode(requests[1]), isNot(contains('争执中保留人物的沉默')));
-            expect(ref.read(aiMessagesProvider).first.content, '请看原句');
+            expect(ref.read(aiMessagesProvider).first.content, firstQuestion);
             expect(ref.read(aiMessagesProvider)[1].content, contains('旧回答'));
             expect(find.textContaining('作者方向变更前的对话未发送'), findsOneWidget);
 

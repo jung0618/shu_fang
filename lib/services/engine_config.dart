@@ -82,9 +82,27 @@ class EngineLaunchConfig {
     Uri endpoint, {
     Map<String, String>? inherited,
   }) {
+    final root = Directory(workspaceRoot).absolute.path;
+    const workspaceVariables = {
+      'HERMES_STORAGE_ROOT',
+      'SHUFANG_STORAGE_ROOT',
+      'SHUFANG_IDE_MANAGED',
+      'HERMES_PRIVATE_ROOT',
+      'HERMES_TRAINING_DIR',
+      'NOVEL_CORE_ROOT',
+      'HERMES_ENABLE_TRAINING',
+      'HERMES_ENV',
+      'HERMES_ENGINE_PORT',
+      'HERMES_ENGINE_HOST',
+      'PYTHONUNBUFFERED',
+    };
     return {
-      ...(inherited ?? Platform.environment),
-      'HERMES_STORAGE_ROOT': Directory(workspaceRoot).absolute.path,
+      for (final entry in (inherited ?? Platform.environment).entries)
+        if (!workspaceVariables.contains(entry.key.toUpperCase()))
+          entry.key: entry.value,
+      'SHUFANG_IDE_MANAGED': '1',
+      'HERMES_STORAGE_ROOT': root,
+      'SHUFANG_STORAGE_ROOT': root,
       'HERMES_ENGINE_PORT': '${endpoint.port}',
       'HERMES_ENGINE_HOST':
           endpoint.host == 'localhost' ? '127.0.0.1' : endpoint.host,

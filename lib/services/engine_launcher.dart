@@ -165,6 +165,7 @@ class EngineLauncher {
         ],
         workingDirectory: config.home,
         environment: config.launchEnvironment(root, endpoint),
+        includeParentEnvironment: false,
         mode: ProcessStartMode.detachedWithStdio,
       );
       await process.stdin.close().catchError((Object _) {});
