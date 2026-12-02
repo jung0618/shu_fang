@@ -410,9 +410,19 @@ class ApiClient {
     Map<String, dynamic>? body,
     bool requireComplete = false,
     void Function(Map<String, dynamic>)? onReceipt,
+    EngineCapabilities? expectedBinding,
   }) async* {
     _requireWorkspace();
     final revision = localDataSource.sessionRevision;
+    final binding = expectedBinding ?? capabilities;
+    void requireSameBinding() {
+      _requireWorkspace(revision);
+      if (!identical(binding, capabilities)) {
+        throw StateError('本机引擎连接已变更。');
+      }
+    }
+
+    requireSameBinding();
     final uri = Uri.parse('$_baseUrl$path');
     // A stream owns its connection so cancellation/timeout never closes
     // unrelated requests on the shared client.
@@ -420,7 +430,7 @@ class ApiClient {
         HttpClient()..connectionTimeout = const Duration(seconds: 30);
     try {
       final request = await streamClient.postUrl(uri);
-      _requireWorkspace(revision);
+      requireSameBinding();
       _attachHeaders(request);
       request.headers.contentType = ContentType(
         'application',
@@ -436,7 +446,7 @@ class ApiClient {
       final response = await request.close().timeout(
         const Duration(seconds: 90),
       );
-      _requireWorkspace(revision);
+      requireSameBinding();
       _checkBindingResponse(response);
       if (response.statusCode != 200) {
         final errBody = await response
@@ -450,13 +460,13 @@ class ApiClient {
       await for (final chunk in response
           .transform(utf8.decoder)
           .timeout(const Duration(seconds: 90))) {
-        _requireWorkspace(revision);
+        requireSameBinding();
         buffer += chunk;
         final lines = buffer.split('\n');
         buffer = lines.removeLast(); // 保留未完成的行
 
         for (final line in lines) {
-          _requireWorkspace(revision);
+          requireSameBinding();
           final trimmed = line.trim();
           if (trimmed.startsWith('data:')) {
             final data = trimmed.substring(5).trimLeft();

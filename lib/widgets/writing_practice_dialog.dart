@@ -1,4 +1,3 @@
-import '../api/api_client.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -170,6 +169,7 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
       return;
     }
     final model = ref.read(selectedModelProvider);
+    final engine = WritingAssistant.captureEngine();
     final goal = _goal;
     final intention = _intention.text;
     final authorGoal = compare ? _feedbackAuthorGoal : _authorGoal;
@@ -204,7 +204,8 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
       await for (final event in WritingAssistant.stream(
         plan: plan,
         model: model,
-        useEngine: apiClient.supports('context_feedback'),
+        useEngine: engine != null,
+        engineBinding: engine,
         onCompleted: (value) => completed = value,
       )) {
         if (!mounted || !lease.isCurrent) return;

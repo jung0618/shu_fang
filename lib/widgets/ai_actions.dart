@@ -1,8 +1,6 @@
 /// AI 命令与兼容动作入口，共用当前草稿快照与整体字符预算。
 library;
 
-import '../api/api_client.dart';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/direct_llm_client.dart';
 import '../services/editor_request_lease.dart';
@@ -99,6 +97,8 @@ Future<void> dispatchSlashCommandToChat(
   required SlashStreamError onError,
 }) async {
   final lease = EditorRequestLease(ref);
+  final engine = WritingAssistant.captureEngine();
+  final model = ref.read(selectedModelProvider);
   try {
     final source = EditorSourceSnapshot.capture(ref);
     final plan = await buildSlashContext(ref, source, cmd);
@@ -107,8 +107,9 @@ Future<void> dispatchSlashCommandToChat(
     var reasoning = '';
     await for (final event in WritingAssistant.stream(
       plan: plan,
-      model: ref.read(selectedModelProvider),
-      useEngine: apiClient.supports('context_feedback'),
+      model: model,
+      useEngine: engine != null,
+      engineBinding: engine,
     )) {
       if (!lease.isCurrent) return;
       switch (event.type) {

@@ -1,5 +1,6 @@
 import '../api/api_client.dart';
 import '../api/api_routes.dart';
+import '../api/engine_capabilities.dart';
 import '../store/local_data_source.dart';
 import 'direct_llm_client.dart';
 import 'writing_context.dart';
@@ -13,10 +14,22 @@ typedef WritingTransport =
 /// Both transports receive the same frozen request. The new endpoint cannot
 /// silently fall back to an older server that re-reads a different manuscript.
 class WritingAssistant {
+  static EngineCapabilities? captureEngine() {
+    final binding = apiClient.capabilities;
+    return binding?.supports('context_feedback') == true ? binding : null;
+  }
+
+  static void requireCapturedEngine(EngineCapabilities? expected) {
+    if (expected != null && !identical(expected, apiClient.capabilities)) {
+      throw StateError('本机引擎连接已变更，请重新确认。');
+    }
+  }
+
   static Stream<DirectLlmEvent> stream({
     required WritingContextPlan plan,
     required String model,
     required bool useEngine,
+    EngineCapabilities? engineBinding,
     WritingTransport? transportOverride,
     void Function(WritingRequestCompletion completion)? onCompleted,
   }) async* {
@@ -37,6 +50,7 @@ class WritingAssistant {
       if (revision != localDataSource.sessionRevision) {
         throw StateError('工作区已切换，原请求未发送。');
       }
+      requireCapturedEngine(engineBinding);
       await run.dispatch();
       if (revision != localDataSource.sessionRevision) {
         throw StateError('工作区已切换，原请求未发送。');
@@ -44,7 +58,14 @@ class WritingAssistant {
       final stream =
           transportOverride != null
               ? transportOverride(collect)
-              : _transport(plan, model, useEngine, run.id, collect);
+              : _transport(
+                plan,
+                model,
+                useEngine,
+                engineBinding,
+                run.id,
+                collect,
+              );
       await for (final event in stream.timeout(const Duration(seconds: 90))) {
         if (revision != localDataSource.sessionRevision) {
           throw StateError('工作区已切换，本地已停止接收；服务端状态未知。');
@@ -101,6 +122,7 @@ class WritingAssistant {
     WritingContextPlan plan,
     String model,
     bool useEngine,
+    EngineCapabilities? engineBinding,
     String requestId,
     void Function(Map<String, dynamic>) collect,
   ) async* {
@@ -116,6 +138,7 @@ class WritingAssistant {
               },
               requireComplete: true,
               onReceipt: collect,
+              expectedBinding: engineBinding,
             )
             .timeout(const Duration(seconds: 90))) {
           switch (event.type) {

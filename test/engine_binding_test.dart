@@ -114,6 +114,71 @@ void main() {
     },
   );
 
+  test(
+    'SSE rejects a captured binding after reconnection before POST',
+    () async {
+      await client.init();
+      final captured = client.capabilities!;
+      identity['instance_id'] = 'c' * 32;
+      await client.init();
+      await expectLater(
+        client.ssePostEvents(
+          '/api/chat/send-context',
+          expectedBinding: captured,
+        ),
+        emitsError(isA<StateError>()),
+      );
+      expect(operations, isEmpty);
+    },
+  );
+
+  test(
+    'SSE discards late completion after rebinding the same engine',
+    () async {
+      await client.init();
+      final captured = client.capabilities!;
+      final finish = Completer<void>();
+      intercept = (request) async {
+        operations.add('${request.method} ${request.uri.path}');
+        expect(
+          request.headers.value('X-ShuFang-Instance'),
+          captured.instanceId,
+        );
+        request.response.bufferOutput = false;
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+        );
+        request.response.write('data: {"type":"content","content":"seed"}\n\n');
+        await request.response.flush();
+        await finish.future;
+        request.response.write('data: [DONE]\n\n');
+        await request.response.close();
+      };
+      final events = StreamIterator(
+        client.ssePostEvents(
+          '/api/chat/send-context',
+          expectedBinding: captured,
+          requireComplete: true,
+        ),
+      );
+      try {
+        expect(await events.moveNext(), isTrue);
+        expect(events.current.type, SseEventType.content);
+        intercept = null;
+        await client.init();
+        expect(client.capabilities!.instanceId, captured.instanceId);
+        final result = expectLater(events.moveNext(), throwsStateError);
+        finish.complete();
+        await result;
+        expect(operations, ['POST /api/chat/send-context']);
+      } finally {
+        if (!finish.isCompleted) finish.complete();
+        await events.cancel();
+      }
+    },
+  );
+
   test('late handshake is discarded after workspace switch', () async {
     final received = Completer<void>();
     final release = Completer<void>();

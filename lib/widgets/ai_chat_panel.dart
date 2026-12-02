@@ -1,8 +1,6 @@
 /// 聊天与斜杠命令共用当前草稿快照、总预算和同一传输契约。
 library;
 
-import '../api/api_client.dart';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/direct_llm_client.dart';
@@ -106,6 +104,8 @@ class AiChatPanelState extends ConsumerState<AiChatPanel> {
   Future<void> _send() async {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty || _sending) return;
+    final engine = WritingAssistant.captureEngine();
+    final model = ref.read(selectedModelProvider);
     _requestLease = EditorRequestLease(ref);
     setState(() {
       _sending = true;
@@ -150,8 +150,7 @@ class AiChatPanelState extends ConsumerState<AiChatPanel> {
         plan = await buildSlashContext(ref, source, cmd);
       }
       if (!_requestIsCurrent) return;
-      final model = ref.read(selectedModelProvider);
-      final useEngine = apiClient.supports('context_feedback');
+      WritingAssistant.requireCapturedEngine(engine);
       _appendMessage(
         ChatMessage(
           role: 'user',
@@ -179,7 +178,8 @@ class AiChatPanelState extends ConsumerState<AiChatPanel> {
       await for (final event in WritingAssistant.stream(
         plan: plan,
         model: model,
-        useEngine: useEngine,
+        useEngine: engine != null,
+        engineBinding: engine,
         onCompleted: (value) => completion = value,
       )) {
         if (!_requestIsCurrent) return;
