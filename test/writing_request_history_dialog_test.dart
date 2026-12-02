@@ -149,6 +149,53 @@ void main() {
     },
   );
 
+  testWidgets('confirmed pre-dispatch stop preserves local history', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final run = await WritingRequestLedger.begin(
+        root: root.path,
+        plan: requestPlan(),
+        model: 'synthetic',
+        useEngine: true,
+      );
+      await run.dispatch();
+      await run.finish('failed');
+      await mount(
+        tester,
+        requestLookup:
+            (id) async => EngineRequestStatus.fromJson({
+              'schema_version': 1,
+              'request_id': id,
+              'input_sha256': 'a' * 64,
+              'state': 'interrupted',
+              'owner_is_current_instance': true,
+              'retry_allowed': false,
+              'settlement': 'unknown',
+              'events': [
+                {'seq': 0, 'state': 'admitted'},
+                {'seq': 1, 'state': 'interrupted'},
+              ],
+            }, requestId: id),
+      );
+      await tester.tap(find.byType(ExpansionTile));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('核查引擎记录'));
+      await tester.tap(find.text('核查引擎记录'));
+      await tester.pumpAndSettle();
+      expect(find.text('本机引擎在调用模型前停止。'), findsOneWidget);
+      expect(find.text('生成未完成'), findsOneWidget);
+      expect(find.textContaining('费用未知'), findsWidgets);
+      expect(find.text('重新生成'), findsNothing);
+      expect(
+        (await WritingRequestLedger.read(root.path)).records.single.state,
+        'failed',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   testWidgets('query result from previous workspace is discarded', (
     tester,
   ) async {

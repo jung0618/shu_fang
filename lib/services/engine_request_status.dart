@@ -8,11 +8,13 @@ class EngineRequestStatus {
   final String inputSha256;
   final String state;
   final bool ownerIsCurrentInstance;
+  final bool _interruptedBeforeDispatch;
   const EngineRequestStatus._(
     this.requestId,
     this.inputSha256,
     this.state,
     this.ownerIsCurrentInstance,
+    this._interruptedBeforeDispatch,
   );
 
   factory EngineRequestStatus.fromJson(
@@ -36,17 +38,28 @@ class EngineRequestStatus {
         json['settlement'] != 'unknown') {
       throw const FormatException('引擎记录格式不兼容，请保留本地记录核查。');
     }
+    final interruptedBeforeDispatch = switch (json['events']) {
+      [
+        {'seq': int start, 'state': 'admitted'},
+        {'seq': int end, 'state': 'interrupted'},
+      ]
+          when json['state'] == 'interrupted' && start == 0 && end == 1 =>
+        true,
+      _ => false,
+    };
     return EngineRequestStatus._(
       requestId,
       json['input_sha256'] as String,
       json['state'] as String,
       json['owner_is_current_instance'] as bool,
+      interruptedBeforeDispatch,
     );
   }
 
   String get description => switch (state) {
     'completed' => '引擎已收齐回复；本地是否保存，请结合本地记录核查。',
     'failed' => '引擎未完成回复；结算状态未知。',
+    'interrupted' when _interruptedBeforeDispatch => '本机引擎在调用模型前停止。',
     'interrupted' => '引擎接收已中断；供应商是否停止、费用多少仍待核查。',
     _ => '引擎未见完成记录；不会自动重新调用模型。',
   };

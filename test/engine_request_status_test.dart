@@ -32,6 +32,54 @@ void main() {
       expect(stopped.ownerIsCurrentInstance, isFalse);
     },
   );
+  test(
+    'read-only status identifies a confirmed stop before model dispatch',
+    () {
+      final stopped = EngineRequestStatus.fromJson({
+        ...status(state: 'interrupted'),
+        'events': [
+          {'seq': 0, 'state': 'admitted'},
+          {'seq': 1, 'state': 'interrupted'},
+        ],
+      }, requestId: id);
+      expect(stopped.description, '本机引擎在调用模型前停止。');
+    },
+  );
+  test(
+    'dispatch and invalid event sequences retain settlement uncertainty',
+    () {
+      const admitted = {'seq': 0, 'state': 'admitted'};
+      const stopped = {'seq': 1, 'state': 'interrupted'};
+      for (final events in [
+        [
+          admitted,
+          {'seq': 1, 'state': 'dispatching'},
+          {'seq': 2, 'state': 'interrupted'},
+        ],
+        [stopped, admitted],
+        [
+          admitted,
+          {'seq': 2, 'state': 'interrupted'},
+        ],
+        [
+          admitted,
+          {'seq': '1', 'state': 'interrupted'},
+        ],
+        [stopped],
+      ]) {
+        final evidence = EngineRequestStatus.fromJson({
+          ...status(state: 'interrupted'),
+          'events': events,
+        }, requestId: id);
+        expect(evidence.description, contains('费用多少仍待核查'), reason: '$events');
+      }
+      final pending = EngineRequestStatus.fromJson({
+        ...status(state: 'admitted'),
+        'events': [admitted, stopped],
+      }, requestId: id);
+      expect(pending.description, contains('未见完成'));
+    },
+  );
   for (final patch in [
     {'request_id': 'other'},
     {'retry_allowed': true},
