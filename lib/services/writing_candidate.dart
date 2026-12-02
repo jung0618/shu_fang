@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
@@ -84,7 +85,7 @@ class WritingCandidate {
     required WritingRequestCompletion completion,
     required String body,
   }) {
-    if (completion.root != source.root ||
+    if (!_matchesWorkspace(source.root, completion.root) ||
         completion.book != source.book ||
         completion.chapter != source.chapter ||
         completion.sourceId != source.id ||
@@ -134,6 +135,21 @@ class WritingCandidate {
       );
     }
     return null;
+  }
+
+  static bool _matchesWorkspace(String editorRoot, String recordedRoot) {
+    if (editorRoot == recordedRoot) return true;
+    if (!Platform.isWindows ||
+        editorRoot.toLowerCase() != recordedRoot.toLowerCase()) {
+      return false;
+    }
+    // The ledger already records the resolved path. Check the filesystem
+    // rather than treating all Windows directories as case-insensitive.
+    try {
+      return Directory(editorRoot).resolveSymbolicLinksSync() == recordedRoot;
+    } on FileSystemException {
+      return false;
+    }
   }
 }
 

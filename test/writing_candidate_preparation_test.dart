@@ -41,8 +41,13 @@ void main() {
     )
     action, {
     WritingTask task = WritingTask.revision,
+    String? selectedRoot,
   }) async {
     await tester.runAsync(() async {
+      final workspacePath = selectedRoot ?? root.path;
+      if (selectedRoot != null) {
+        localDataSource.selectWorkspace(workspacePath, isPrimary: false);
+      }
       final controller = TextEditingController(text: before)
         ..selection = const TextSelection(
           baseOffset: 2,
@@ -57,7 +62,7 @@ void main() {
           currentChapterProvider.overrideWith((ref) => '第一章'),
           editorControllerProvider.overrideWith(
             (ref) => (
-              address: ChapterAddress(root.path, '合成作品', '第一章'),
+              address: ChapterAddress(workspacePath, '合成作品', '第一章'),
               controller: controller,
             ),
           ),
@@ -89,7 +94,7 @@ void main() {
           direction: await source.loadDirection(),
         );
         final run = await WritingRequestLedger.begin(
-          root: root.path,
+          root: workspacePath,
           plan: plan,
           model: 'offline-fixture',
           useEngine: false,
@@ -113,6 +118,22 @@ void main() {
       }
     });
   }
+
+  testWidgets(
+    'candidate comparison accepts Windows path spelling for the same workspace',
+    (tester) async {
+      final alias = root.path.replaceFirst(
+        'shufang-preparation-',
+        'SHUFANG-PREPARATION-',
+      );
+      await withPreview(tester, (candidate, origin, controller, ref) async {
+        expect(candidate.source.root, alias);
+        expect(candidate.completion.root, await root.resolveSymbolicLinks());
+        expect(candidate.completion.root, isNot(alias));
+      }, selectedRoot: alias);
+    },
+    skip: !Platform.isWindows,
+  );
 
   Future<void> enterCandidate(WidgetTester tester) async {
     await tester.tap(find.text('整理候选正文'));
