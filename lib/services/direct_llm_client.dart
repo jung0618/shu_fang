@@ -196,9 +196,11 @@ class DirectLlmClient {
     double temperature = 0.7,
     bool requireComplete = false,
     void Function(Map<String, dynamic>)? onReceipt,
+    DirectLlmConfig? confirmedConfig,
+    Future<void> Function()? beforeSend,
   }) async* {
     final revision = localDataSource.sessionRevision;
-    final config = await loadCurrentConfig();
+    final config = confirmedConfig ?? await loadCurrentConfig();
     _requireSession(revision);
     if (config == null) {
       yield const DirectLlmEvent(
@@ -217,6 +219,10 @@ class DirectLlmClient {
     try {
       final request = await httpClient.postUrl(Uri.parse(url));
       _requireSession(revision);
+      if (beforeSend != null) {
+        await beforeSend();
+        _requireSession(revision);
+      }
       request.followRedirects = false;
       request.headers.contentType = ContentType(
         'application',

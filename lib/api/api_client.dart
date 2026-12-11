@@ -411,6 +411,7 @@ class ApiClient {
     bool requireComplete = false,
     void Function(Map<String, dynamic>)? onReceipt,
     EngineCapabilities? expectedBinding,
+    Future<void> Function()? beforeSend,
   }) async* {
     _requireWorkspace();
     final revision = localDataSource.sessionRevision;
@@ -431,6 +432,10 @@ class ApiClient {
     try {
       final request = await streamClient.postUrl(uri);
       requireSameBinding();
+      if (beforeSend != null) {
+        await beforeSend();
+        requireSameBinding();
+      }
       _attachHeaders(request);
       request.headers.contentType = ContentType(
         'application',

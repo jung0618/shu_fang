@@ -30,6 +30,8 @@ class WritingAssistant {
     required String model,
     required bool useEngine,
     EngineCapabilities? engineBinding,
+    DirectLlmConfig? confirmedDirectConfig,
+    Future<void> Function()? beforeSend,
     WritingTransport? transportOverride,
     void Function(WritingRequestCompletion completion)? onCompleted,
   }) async* {
@@ -45,7 +47,17 @@ class WritingAssistant {
     final receipt = <String, dynamic>{};
     var output = '';
     var journalFailed = false;
+    Object? blockedBeforeSend;
     void collect(Map<String, dynamic> data) => receipt.addAll(data);
+    Future<void> verifyBeforeSend() async {
+      try {
+        await beforeSend!();
+      } catch (error) {
+        blockedBeforeSend = error;
+        rethrow;
+      }
+    }
+
     try {
       if (revision != localDataSource.sessionRevision) {
         throw StateError('工作区已切换，原请求未发送。');
@@ -55,6 +67,9 @@ class WritingAssistant {
       if (revision != localDataSource.sessionRevision) {
         throw StateError('工作区已切换，原请求未发送。');
       }
+      if (transportOverride != null && beforeSend != null) {
+        await verifyBeforeSend();
+      }
       final stream =
           transportOverride != null
               ? transportOverride(collect)
@@ -63,6 +78,8 @@ class WritingAssistant {
                 model,
                 useEngine,
                 engineBinding,
+                confirmedDirectConfig,
+                beforeSend == null ? null : verifyBeforeSend,
                 run.id,
                 collect,
               );
@@ -104,11 +121,14 @@ class WritingAssistant {
       if (!run.terminal && !journalFailed) {
         journalFailed = true;
         await run.finish(
-          run.dispatched ? 'failed' : 'interrupted',
+          run.dispatched && blockedBeforeSend == null
+              ? 'failed'
+              : 'interrupted',
           output: output,
           receipt: receipt,
         );
       }
+      if (blockedBeforeSend case final error?) throw error;
       rethrow;
     } finally {
       if (!run.terminal && !journalFailed) {
@@ -123,6 +143,8 @@ class WritingAssistant {
     String model,
     bool useEngine,
     EngineCapabilities? engineBinding,
+    DirectLlmConfig? confirmedDirectConfig,
+    Future<void> Function()? beforeSend,
     String requestId,
     void Function(Map<String, dynamic>) collect,
   ) async* {
@@ -139,6 +161,7 @@ class WritingAssistant {
               requireComplete: true,
               onReceipt: collect,
               expectedBinding: engineBinding,
+              beforeSend: beforeSend,
             )
             .timeout(const Duration(seconds: 90))) {
           switch (event.type) {
@@ -175,6 +198,8 @@ class WritingAssistant {
       model: model,
       requireComplete: true,
       onReceipt: collect,
+      confirmedConfig: confirmedDirectConfig,
+      beforeSend: beforeSend,
     ).timeout(const Duration(seconds: 90));
   }
 }

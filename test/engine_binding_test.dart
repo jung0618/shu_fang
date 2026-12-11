@@ -133,6 +133,36 @@ void main() {
   );
 
   test(
+    'SSE checks a confirmation guard before sending the request body',
+    () async {
+      await client.init();
+      final guardStarted = Completer<void>();
+      final change = Completer<void>();
+      final result = expectLater(
+        client.ssePostEvents(
+          '/api/chat/send-context',
+          body: {'test': 'synthetic evidence'},
+          expectedBinding: client.capabilities!,
+          beforeSend: () async {
+            guardStarted.complete();
+            await change.future;
+            throw StateError('preview changed');
+          },
+        ),
+        emitsError(isA<StateError>()),
+      );
+      try {
+        await guardStarted.future.timeout(const Duration(seconds: 5));
+        expect(operations, isEmpty);
+      } finally {
+        change.complete();
+      }
+      await result;
+      expect(operations, isEmpty);
+    },
+  );
+
+  test(
     'SSE discards late completion after rebinding the same engine',
     () async {
       await client.init();

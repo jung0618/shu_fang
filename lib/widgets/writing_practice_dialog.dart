@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -150,6 +151,68 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
     super.dispose();
   }
 
+  Future<bool> _confirmFeedback({
+    required String channel,
+    required String model,
+    required PracticeGoal goal,
+    required String intention,
+    required AuthorWritingGoal? authorGoal,
+    required WritingPreferences preferences,
+    String? revision,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialog) => AlertDialog(
+            title: const Text('核对这次发送的内容'),
+            content: SizedBox(
+              width: 520,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(channel),
+                    Text('模型 $model'),
+                    Text('《${widget.source.book}》 · ${widget.source.chapter}'),
+                    const Divider(height: 24),
+                    Text(revision == null ? '本次选段' : '供对照的原选段'),
+                    SelectableText(_passage),
+                    if (revision != null) ...[
+                      const Divider(height: 24),
+                      const Text('这次请导师点评的改稿'),
+                      SelectableText(revision),
+                    ],
+                    const Divider(height: 24),
+                    Text('练习目标 · ${goal.label}'),
+                    if (intention.trim().isNotEmpty) Text(intention),
+                    if (authorGoal?.enabled == true) ...[
+                      Text('作品方向 · ${authorGoal!.target}'),
+                      if (authorGoal.keep.isNotEmpty)
+                        Text('保留 · ${authorGoal.keep}'),
+                      if (authorGoal.avoid.isNotEmpty)
+                        Text('避免 · ${authorGoal.avoid}'),
+                    ],
+                    for (final preference in preferences.active)
+                      Text('已确认偏好 · ${preference.text}'),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialog).pop(false),
+                child: const Text('返回检查'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialog).pop(true),
+                child: const Text('确认发送'),
+              ),
+            ],
+          ),
+    );
+    return confirmed == true;
+  }
+
   Future<void> _generate({bool compare = false}) async {
     if (!_goalReady || _busy || _saving) return;
     if (!_sourceIsCurrent) {
@@ -168,7 +231,7 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
       setState(() => _error = '请自行写下不超过 1800 字符的改稿，再复看。');
       return;
     }
-    final model = ref.read(selectedModelProvider);
+    final selectedModel = ref.read(selectedModelProvider);
     final engine = WritingAssistant.captureEngine();
     final goal = _goal;
     final intention = _intention.text;
@@ -176,17 +239,50 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _savedPath = null;
     });
     try {
+      final root = widget.source.root;
+      final book = widget.source.book;
       final preferences =
-          compare
-              ? _feedbackPreferences
-              : (await WritingPreferenceStore.load(
-                widget.source.root,
-                widget.source.book,
-              )).snapshot;
-      if (!mounted || !lease.isCurrent) return;
+          (await WritingPreferenceStore.load(root, book)).snapshot;
+      Future<void> requireCurrentDirection(WritingPreferences captured) async {
+        final goalOnDisk = await WritingGoalStore.load(root: root, book: book);
+        final preferencesOnDisk = await WritingPreferenceStore.load(root, book);
+        if (authorGoal?.requestData != goalOnDisk?.requestData ||
+            jsonEncode(captured.requestData) !=
+                jsonEncode(preferencesOnDisk.requestData)) {
+          throw StateError('作品方向或已确认偏好已变更，请重新打开练笔。');
+        }
+      }
+
+      await requireCurrentDirection(
+        compare ? _feedbackPreferences! : preferences,
+      );
+      if (!_sourceIsCurrent || !lease.isCurrent) return;
+      final direct =
+          engine == null ? await DirectLlmClient.loadCurrentConfig() : null;
+      if (!_sourceIsCurrent || !lease.isCurrent) return;
+      if (engine == null && direct == null) {
+        throw StateError('请先连接写作引擎或设置模型服务。');
+      }
+      final directUri = direct == null ? null : Uri.tryParse(direct.baseUrl);
+      if (direct != null &&
+          (directUri == null ||
+              !['http', 'https'].contains(directUri.scheme) ||
+              directUri.host.isEmpty)) {
+        throw StateError('模型服务的地址无效，请检查连接设置。');
+      }
+      final directOrigin =
+          directUri == null
+              ? null
+              : Uri(
+                scheme: directUri.scheme,
+                host: directUri.host,
+                port: directUri.hasPort ? directUri.port : null,
+              );
+      final model =
+          selectedModel.isEmpty ? direct?.defaultModel ?? '' : selectedModel;
+      if (model.trim().isEmpty) throw StateError('请先选择要发送的模型。');
       final plan = WritingPracticeContext.build(
         passage: _passage,
         revision: compare ? revision : null,
@@ -194,11 +290,37 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
         intention: intention,
         authorGoal: authorGoal,
         preferences: preferences,
-        book: widget.source.book,
+        book: book,
         chapter: widget.source.chapter,
         sourceId: widget.source.id,
         budget: ref.read(aiContextStrategyProvider).maxChars,
       );
+      final confirmed = await _confirmFeedback(
+        channel:
+            directOrigin == null ? '由本机写作引擎转交模型服务' : '直连模型服务 $directOrigin',
+        model: model,
+        goal: goal,
+        intention: intention,
+        authorGoal: authorGoal,
+        preferences: preferences,
+        revision: compare ? revision : null,
+      );
+      if (!confirmed || !_sourceIsCurrent || !lease.isCurrent) return;
+      Future<void> requireUnchangedPreview() async {
+        await requireCurrentDirection(preferences);
+        if (!_sourceIsCurrent || !lease.isCurrent) {
+          throw StateError('工作区或章节已切换，练习没有发送。');
+        }
+        if (selectedModel != ref.read(selectedModelProvider) ||
+            intention != _intention.text ||
+            (compare && revision != _revision.text)) {
+          throw StateError('模型或练习文字已变更，请重新核对。');
+        }
+        WritingAssistant.requireCapturedEngine(engine);
+      }
+
+      await requireUnchangedPreview();
+      setState(() => _savedPath = null);
       var response = '';
       WritingRequestCompletion? completed;
       await for (final event in WritingAssistant.stream(
@@ -206,6 +328,8 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
         model: model,
         useEngine: engine != null,
         engineBinding: engine,
+        confirmedDirectConfig: direct,
+        beforeSend: requireUnchangedPreview,
         onCompleted: (value) => completed = value,
       )) {
         if (!mounted || !lease.isCurrent) return;
@@ -213,7 +337,7 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
         if (event.type == DirectLlmEventType.error) {
           throw StateError(event.content);
         }
-        if (response.length > 24000) throw StateError('反馈过长，请重试。');
+        if (response.length > 24000) throw StateError('反馈超过练笔接收上限，请先核对写作调用记录。');
       }
       if (!mounted || !lease.isCurrent) return;
       final feedback = PracticeFeedback.parse(
@@ -398,7 +522,7 @@ class _WritingPracticeDialogState extends ConsumerState<WritingPracticeDialog> {
           child: ListView(
             children: [
               const Text('反馈对应打开练笔时的原稿快照。展示前会核对引用；判断是否有帮助仍由你决定。'),
-              const Text('会参考这部作品已确认的偏好；可在顶部「更多操作」中回顾或撤销。反馈开始后，本次依据固定。'),
+              const Text('发送前可以核对选段、作品偏好和所用模型。'),
               const SizedBox(height: 12),
               SelectableText(_passage),
               WritingGoalPanel(
