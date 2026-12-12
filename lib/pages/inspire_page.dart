@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../api/api_client.dart';
 import '../api/api_routes.dart';
 import '../services/editor_request_lease.dart';
 import '../store/editor_store.dart';
 import '../store/local_data_source.dart';
-import '../theme/app_background.dart';
+import '../theme/motion.dart';
+import '../widgets/user_center.dart';
+
+final inspireClientProvider = Provider<ApiClient>((ref) => apiClient);
 
 /// 灵感生成页面
 class InspirePage extends ConsumerStatefulWidget {
@@ -20,12 +24,18 @@ class _InspirePageState extends ConsumerState<InspirePage> {
   String _result = '';
   String _reasoning = ''; // T-7: V4 推理内容 (CoT, 与 _result 互斥显示)
   bool _generating = false;
+  bool _useLore = false;
+  bool _complete = false;
+  String? _problem;
+  EditorRequestLease? _source;
+  int _historyRevision = 0;
+  bool _historyUnavailable = false;
   List<Map<String, dynamic>> _history = [];
 
   @override
   void initState() {
     super.initState();
-    _loadHistory();
+    if (ref.read(engineReadyProvider)) _loadHistory();
   }
 
   @override
@@ -35,63 +45,94 @@ class _InspirePageState extends ConsumerState<InspirePage> {
   }
 
   Future<void> _loadHistory() async {
+    final revision = ++_historyRevision;
     final lease = EditorRequestLease(ref);
+    final client = ref.read(inspireClientProvider);
+    final binding = client.capabilities;
+    bool current() =>
+        lease.isCurrent &&
+        revision == _historyRevision &&
+        identical(binding, client.capabilities);
     try {
-      final res = await apiClient.get(ApiRoutes.inspireHistory);
-      if (!lease.isCurrent) return;
-      final list = (res.data?['history'] as List?) ?? [];
+      final res = await client.get(ApiRoutes.inspireHistory);
+      if (!current()) return;
+      if (!res.ok || res.data?['history'] is! List) {
+        throw StateError('无可用记录');
+      }
+      final list =
+          (res.data!['history'] as List).cast<Map<String, dynamic>>().toList();
       setState(() {
-        _history = list.cast<Map<String, dynamic>>();
+        _history = list;
+        _historyUnavailable = false;
       });
-    } catch (_) {}
+    } catch (_) {
+      if (current()) setState(() => _historyUnavailable = true);
+    }
   }
 
   Future<void> _generate() async {
     final lease = EditorRequestLease(ref);
     final prompt = _promptController.text.trim();
-    if (prompt.isEmpty) return;
+    if (prompt.isEmpty || _generating || !ref.read(engineReadyProvider)) return;
+    final model = ref.read(selectedModelProvider);
+    final client = ref.read(inspireClientProvider);
+    final binding = client.capabilities;
+    final useLore = _useLore && lease.book != null && lease.chapter != null;
+    final strategy = ref.read(aiContextStrategyProvider);
+    if (binding == null || model.trim().isEmpty) return;
+    void check() {
+      if (!lease.isCurrent ||
+          !identical(lease, _source) ||
+          !identical(binding, client.capabilities) ||
+          model != ref.read(selectedModelProvider) ||
+          !ref.read(engineReadyProvider) ||
+          (useLore && strategy != ref.read(aiContextStrategyProvider))) {
+        throw StateError('写作位置或连接已变更');
+      }
+    }
 
     setState(() {
       _generating = true;
+      _source = lease;
+      _complete = false;
+      _problem = null;
       _result = '';
       _reasoning = '';
     });
-
     try {
-      // T-1: 字段对齐 — 后端 inspire.py 读 `idea`, 不是 `prompt`
-      // T-10: 传 book/chapter_id 让后端自动注入 lore context + 训练约束
-      final bookId = ref.read(currentBookProvider);
-      final chapterId = ref.read(currentChapterProvider);
-
-      final stream = apiClient.ssePostEvents(
+      final stream = client.ssePostEvents(
         ApiRoutes.inspireGenerate,
+        expectedBinding: binding,
+        requireComplete: true,
+        beforeSend: () async => check(),
         body: {
           'idea': prompt,
-          'model': ref.read(selectedModelProvider),
-          if (bookId != null) 'book': bookId,
-          if (chapterId != null) 'chapter_id': chapterId,
+          'model': model,
+          if (useLore) ...{
+            'book': lease.book,
+            'chapter_id': lease.chapter,
+            'context_strategy': strategy.name,
+          },
         },
       );
-
-      String accumulated = '';
-      String reasoningAcc = '';
       await for (final evt in stream) {
-        if (!lease.isCurrent) return;
+        check();
         if (evt.type == SseEventType.content) {
-          accumulated += evt.content;
-          setState(() => _result = accumulated);
+          setState(() => _result += evt.content);
         } else if (evt.type == SseEventType.reasoning) {
-          reasoningAcc += evt.content;
-          setState(() => _reasoning = reasoningAcc);
+          setState(() => _reasoning += evt.content);
         } else if (evt.type == SseEventType.error) {
-          setState(() => _result = '生成失败: ${evt.content}');
-          break;
+          throw StateError('回复中断');
         } else if (evt.type == SseEventType.done) {
+          if (_result.trim().isEmpty) throw StateError('未收到正文');
+          setState(() => _complete = true);
           break;
         }
       }
-    } catch (e) {
-      if (lease.isCurrent) setState(() => _result = '生成失败: $e');
+    } catch (_) {
+      if (mounted) {
+        setState(() => _problem = '未收到完整片段。请检查写作引擎和模型服务，费用以服务方记录为准。');
+      }
     } finally {
       if (mounted) setState(() => _generating = false);
     }
@@ -110,22 +151,23 @@ class _InspirePageState extends ConsumerState<InspirePage> {
       }
       return;
     }
-    if (_result.isEmpty) return;
+    if (!_complete || _source?.isCurrent != true || _result.isEmpty) return;
 
     final messenger = ScaffoldMessenger.of(context);
     final now = DateTime.now();
     final dateStr =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final defaultName = '灵感_$dateStr.md';
+    var nameInput = defaultName;
 
     final fileName = await showDialog<String>(
       context: context,
       builder: (ctx) {
-        final controller = TextEditingController(text: defaultName);
         return AlertDialog(
           title: const Text('保存为设定'),
-          content: TextField(
-            controller: controller,
+          content: TextFormField(
+            initialValue: defaultName,
+            onChanged: (value) => nameInput = value,
             autofocus: true,
             decoration: const InputDecoration(
               labelText: '文件名',
@@ -139,7 +181,7 @@ class _InspirePageState extends ConsumerState<InspirePage> {
             ),
             FilledButton(
               onPressed: () {
-                final name = controller.text.trim();
+                final name = nameInput.trim();
                 if (name.isNotEmpty) {
                   Navigator.pop(ctx, name);
                 }
@@ -151,7 +193,12 @@ class _InspirePageState extends ConsumerState<InspirePage> {
       },
     );
 
-    if (fileName == null || !lease.isCurrent) return;
+    if (fileName == null ||
+        !lease.isCurrent ||
+        _source?.isCurrent != true ||
+        _result != result) {
+      return;
+    }
     final ok = await localDataSource.createSettingFile(
       bookId,
       fileName,
@@ -159,210 +206,226 @@ class _InspirePageState extends ConsumerState<InspirePage> {
     );
     if (!lease.isCurrent) return;
     if (ok) {
-      messenger.showSnackBar(SnackBar(content: Text('已保存到设定集: $fileName')));
+      ref.invalidate(settingsFilesProvider);
+      ref.invalidate(unitSettingsProvider);
+      messenger.showSnackBar(SnackBar(content: Text('已保存到设定集 · $fileName')));
     } else {
-      messenger.showSnackBar(const SnackBar(content: Text('保存失败: 文件可能已存在')));
+      messenger.showSnackBar(
+        const SnackBar(content: Text('未能保存，请检查文件名或换个名字。')),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return AppBackground(
-      child: Scaffold(
-        appBar: AppBar(title: const Text('灵感生成')),
-        body: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final theme = Theme.of(context);
+    final ready = ref.watch(engineReadyProvider);
+    ref.listen(currentBookProvider, (_, _) {
+      _useLore = false;
+      _source = null;
+      _promptController.clear();
+    });
+    ref.listen(engineReadyProvider, (_, connected) {
+      _historyRevision++;
+      _history = [];
+      _historyUnavailable = false;
+      if (connected) _loadHistory();
+    });
+    final book = ref.watch(currentBookProvider);
+    final chapter = ref.watch(currentChapterProvider);
+    final model = ref.watch(selectedModelProvider);
+    final strategy = ref.watch(aiContextStrategyProvider);
+    final hasChapter = book != null && chapter != null;
+    final hasResult = _source?.isCurrent == true && _result.isNotEmpty;
+    return Scaffold(
+      appBar: AppBar(title: const Text('灵感簿')),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 36, 24, 48),
             children: [
-              // 输入区
-              Text('提示词', style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 8),
+              Text(
+                '从哪里写起？',
+                style: theme.textTheme.headlineLarge?.copyWith(
+                  fontFamily: 'SimSun',
+                  letterSpacing: 2,
+                ),
+              ),
+              const SizedBox(height: 20),
               TextField(
                 controller: _promptController,
-                maxLines: 4,
+                readOnly: _generating,
+                minLines: 4,
+                maxLines: 10,
                 decoration: InputDecoration(
-                  hintText: '描述你想要生成的灵感方向...',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                  ),
+                  hintText: '比如，末班船离岸了，岸上却还有一只行李箱。',
+                  fillColor: theme.colorScheme.surface,
+                  contentPadding: const EdgeInsets.all(20),
                 ),
               ),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: _generating ? null : _generate,
-                child:
-                    _generating
-                        ? const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            ),
-                            SizedBox(width: 8),
-                            Text('生成中...'),
-                          ],
-                        )
-                        : const Text('生成灵感'),
+              if (hasChapter)
+                CheckboxListTile(
+                  value: _useLore,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  onChanged:
+                      _generating
+                          ? null
+                          : (v) => setState(() => _useLore = v ?? false),
+                  title: Text(
+                    '参考《$book》中的设定',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  subtitle: Text(
+                    _useLore
+                        ? '引擎会收到「$chapter」的章节编号，可能将关联设定发给模型。参考范围为${strategy.label}。'
+                        : '关闭时，不附作品和章节编号。',
+                  ),
+                ),
+              const SizedBox(height: 14),
+              Text(
+                ready
+                    ? '点子由本机写作引擎转交给 $model。引擎会在本机记录点子和返回片段。'
+                    : '写作引擎未连接。连接后就能试写。',
+                style: theme.textTheme.bodySmall,
               ),
-              // V4 推理过程 (CoT, 可折叠) — T-7
-              if (_reasoning.isNotEmpty) ...[
-                const SizedBox(height: 16),
+              if (!ready)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => showUserCenter(context, ref),
+                    icon: const Icon(Icons.link, size: 18),
+                    label: const Text('连接写作引擎'),
+                  ),
+                ),
+              const SizedBox(height: 16),
+              Align(
+                alignment: Alignment.centerRight,
+                child: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _promptController,
+                  builder:
+                      (context, v, _) => FilledButton.icon(
+                        onPressed:
+                            !ready ||
+                                    model.trim().isEmpty ||
+                                    _generating ||
+                                    v.text.trim().isEmpty ||
+                                    !v.composing.isCollapsed
+                                ? null
+                                : _generate,
+                        icon: Icon(
+                          _generating
+                              ? Icons.more_horiz
+                              : Icons.lightbulb_outline,
+                          size: 18,
+                        ),
+                        label: Text(_generating ? '正在试写…' : '发送并试写'),
+                      ),
+                ),
+              ),
+              if (_problem != null)
+                Text(
+                  _problem!,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              if (_reasoning.isNotEmpty && _source?.isCurrent == true)
                 ExpansionTile(
-                  tilePadding: const EdgeInsets.symmetric(horizontal: 8),
-                  title: Row(
+                  title: const Text('模型附注'),
+                  children: [SelectableText(_reasoning)],
+                ),
+              if (hasResult) ...[
+                const SizedBox(height: 24),
+                const Divider(),
+                const SizedBox(height: 18),
+                Text(
+                  _complete
+                      ? '试写片段'
+                      : _generating
+                      ? '正在写'
+                      : '未完成的片段',
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 14),
+                SelectableText(
+                  _result,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontFamily: 'SimSun',
+                    height: 1.95,
+                  ),
+                ),
+                if (_complete)
+                  Wrap(
+                    alignment: WrapAlignment.end,
                     children: [
-                      Icon(
-                        Icons.psychology_outlined,
-                        size: 16,
-                        color: Theme.of(context).colorScheme.secondary,
+                      TextButton.icon(
+                        onPressed: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          await Clipboard.setData(ClipboardData(text: _result));
+                          if (mounted) {
+                            messenger.showSnackBar(
+                              const SnackBar(content: Text('已复制，可回到正文粘贴。')),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.copy_outlined),
+                        label: const Text('复制片段'),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '推理过程 (${_reasoning.length} 字)',
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
+                      if (book != null)
+                        TextButton.icon(
+                          onPressed: _saveAsSetting,
+                          icon: const Icon(Icons.bookmark_outline),
+                          label: const Text('保存为设定'),
+                        ),
                     ],
                   ),
-                  initiallyExpanded: false,
+              ],
+              const SizedBox(height: 34),
+              const Divider(),
+              const SizedBox(height: 18),
+              Text(
+                '往日灵感',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontFamily: 'SimSun',
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (_history.isEmpty)
+                Text(
+                  !ready
+                      ? '连接写作引擎后可查看往日灵感。'
+                      : _historyUnavailable
+                      ? '暂时读不到本机记录。'
+                      : '还没有灵感记录。',
+                  style: theme.textTheme.bodySmall,
+                ),
+              for (final item in _history)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  expandedAlignment: Alignment.centerLeft,
+                  expansionAnimationStyle: AnimationStyle(
+                    duration:
+                        MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : Motion.medium,
+                  ),
+                  title: Text(
+                    (item['idea'] ?? item['prompt'] ?? '').toString(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    (item['created_at'] ?? '').toString().split('T').first,
+                  ),
                   children: [
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.secondaryContainer.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      constraints: const BoxConstraints(maxHeight: 200),
-                      child: SingleChildScrollView(
-                        child: SelectableText(
-                          _reasoning,
-                          style: Theme.of(
-                            context,
-                          ).textTheme.bodySmall?.copyWith(
-                            fontStyle: FontStyle.italic,
-                            color:
-                                Theme.of(
-                                  context,
-                                ).colorScheme.onSecondaryContainer,
-                          ),
-                        ),
-                      ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: SelectableText((item['result'] ?? '').toString()),
                     ),
                   ],
                 ),
-              ],
-              // 结果区
-              if (_result.isNotEmpty) ...[
-                const SizedBox(height: 24),
-                Row(
-                  children: [
-                    Text(
-                      '生成结果',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const Spacer(),
-                    TextButton.icon(
-                      onPressed: () {
-                        // T-2: 设置 pendingInsert, editor_page 会 watch 并插入到光标位置
-                        ref.read(pendingInsertProvider.notifier).state =
-                            _result;
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('已请求插入到当前章节')),
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.add_circle_outline, size: 16),
-                      label: const Text('插入到编辑器'),
-                    ),
-                    TextButton.icon(
-                      onPressed: _saveAsSetting,
-                      icon: const Icon(Icons.bookmark_outline, size: 16),
-                      label: const Text('保存为设定'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).cardColor,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: Theme.of(context).dividerColor),
-                  ),
-                  constraints: const BoxConstraints(maxHeight: 300),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      _result,
-                      style: Theme.of(context).textTheme.bodyLarge,
-                    ),
-                  ),
-                ),
-              ],
-              // 历史记录
-              if (_history.isNotEmpty) ...[
-                const SizedBox(height: 24),
-                Text('历史记录', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: _history.length,
-                    itemBuilder: (context, index) {
-                      final item = _history[index];
-                      final prompt = (item['prompt'] as String?) ?? '';
-                      final result = item['result'] as String? ?? '';
-                      final createdAt = item['created_at'] as String? ?? '';
-                      // 漂移避让: 默认态显示 emoji + prompt 前 20 字, 悬停后向左漂移揭示完整信息
-                      return Card(
-                        child: SizedBox(
-                          height: 88,
-                          // Phase 3.5b: 移除 DriftReveal (DriftReveal 仅用于主页快速入口条)
-                          // 灵感卡直接显示完整信息, 无悬停切换
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 10,
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  prompt,
-                                  style: Theme.of(context).textTheme.titleSmall,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  result.length > 100
-                                      ? '${result.substring(0, 100)}…'
-                                      : result,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  createdAt,
-                                  style: Theme.of(context).textTheme.labelSmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
             ],
           ),
         ),

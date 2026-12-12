@@ -545,6 +545,9 @@ class LocalDataSource {
     String fileName, [
     String? content,
   ]) async {
+    if (!StoragePaths.validName(bookId) || !StoragePaths.validName(fileName)) {
+      return false;
+    }
     final scopedBooks = booksRoot;
     final name =
         fileName.toLowerCase().endsWith('.md') ? fileName : '$fileName.md';
@@ -556,7 +559,7 @@ class LocalDataSource {
       final path =
           '$scopedBooks${Platform.pathSeparator}$bookId${Platform.pathSeparator}settings${Platform.pathSeparator}$name';
       final file = File(path);
-      if (await file.exists()) return false;
+      await file.create(exclusive: true);
       if (content != null) {
         await file.writeAsString(content);
       } else {
@@ -832,7 +835,14 @@ class LocalDataSource {
   /// 获取书籍统计 (章节数 + 总字数 + 最后修改时间)
   /// 用于首页书籍卡片摘要
   /// E 阶段: 并行读取所有章节 + 合并 stat 调用, 接受可选 chapters 避免重复扫描
-  Future<({int chapterCount, int wordCount, DateTime? lastModified})>
+  Future<
+    ({
+      int chapterCount,
+      int wordCount,
+      DateTime? lastModified,
+      String? lastChapterId,
+    })
+  >
   getBookStats(
     String bookId, {
     List<ChapterInfo>? chapters,
@@ -841,7 +851,12 @@ class LocalDataSource {
     final root = rootOverride ?? storageRoot;
     final chList = chapters ?? await listChapters(bookId, rootOverride: root);
     if (chList.isEmpty) {
-      return (chapterCount: 0, wordCount: 0, lastModified: null);
+      return (
+        chapterCount: 0,
+        wordCount: 0,
+        lastModified: null,
+        lastChapterId: null,
+      );
     }
 
     // E 阶段: 并行读取所有章节内容 + stat
@@ -851,17 +866,20 @@ class LocalDataSource {
 
     int wordCount = 0;
     DateTime? lastModified;
-    for (final s in stats) {
+    String? lastChapterId;
+    for (final (index, s) in stats.indexed) {
       wordCount += s.wordCount;
       if (lastModified == null ||
           (s.modified != null && s.modified!.isAfter(lastModified))) {
         lastModified = s.modified;
+        if (s.modified != null) lastChapterId = chList[index].id;
       }
     }
     return (
       chapterCount: chList.length,
       wordCount: wordCount,
       lastModified: lastModified,
+      lastChapterId: lastChapterId,
     );
   }
 
