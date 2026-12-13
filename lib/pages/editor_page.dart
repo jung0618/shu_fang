@@ -796,28 +796,14 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
     );
     if (widget.isSplit) return manuscript;
     final open = ref.watch(suggestionOpen(_ctrl));
-    return LayoutBuilder(
-      builder:
-          (context, bounds) => Column(
-            children: [
-              Expanded(child: manuscript),
-              if (open)
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: bounds.maxHeight * .48,
-                  ),
-                  child: SuggestionStrip(
-                    address: _address,
-                    source: _ctrl,
-                    close:
-                        () =>
-                            ref.read(suggestionOpen(_ctrl).notifier).state =
-                                false,
-                    apply: _replaceSuggestion,
-                  ),
-                ),
-            ],
-          ),
+    return ReviewPane(
+      open: open,
+      address: _address,
+      source: _ctrl,
+      focus: _focus,
+      close: () => ref.read(suggestionOpen(_ctrl).notifier).state = false,
+      apply: _replaceSuggestion,
+      child: manuscript,
     );
   }
 
