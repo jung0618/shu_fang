@@ -27,6 +27,7 @@ flutter:
   # T-25: 像素精灵 PICO-8 帧数据 (从 .dart 硬编码外置到 JSON)
   assets:
     - assets/companion/
+    - .agents/skills/shufang-suggestions/SKILL.md
   # T-13: NotoSerifSC 字体 (可选增强, 当前降级为系统宋体回退)
   # 下载字体文件到 assets/fonts/ 后取消下方注释, 并将 typography.dart
   # _serifFamily 从 'serif' 改为 'NotoSerifSC' 即可启用.

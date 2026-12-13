@@ -1,3 +1,4 @@
+import 'external_suggestions_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../config/flavor.dart';
@@ -103,6 +104,9 @@ class Toolbar extends ConsumerWidget {
                 icon: const Icon(Icons.more_horiz_rounded),
                 onSelected: (action) async {
                   switch (action) {
+                    case _ToolbarAction.external:
+                      showExternalSuggestions(context, ref);
+                      return;
                     case _ToolbarAction.requestHistory:
                       await showDialog<void>(
                         context: context,
@@ -173,6 +177,14 @@ class Toolbar extends ConsumerWidget {
                 },
                 itemBuilder:
                     (_) => [
+                      PopupMenuItem(
+                        value: _ToolbarAction.external,
+                        enabled: chapterReady,
+                        child: const _ToolbarMenuLabel(
+                          icon: Icons.rate_review_outlined,
+                          label: '外部建议',
+                        ),
+                      ),
                       PopupMenuItem(
                         value: _ToolbarAction.requestHistory,
                         enabled: localDataSource.hasWorkspace,
@@ -270,6 +282,7 @@ class _Logo extends StatelessWidget {
 }
 
 enum _ToolbarAction {
+  external,
   requestHistory,
   recovery,
   export,
