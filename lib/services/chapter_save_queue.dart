@@ -29,7 +29,15 @@ class ChapterAddress {
   int get hashCode => Object.hash(root, book, chapter);
 }
 
+/// Process-local receipt. A later save cannot acknowledge a skipped revision.
+final class ChapterSaveReceipt {
+  ChapterSaveReceipt._();
+  bool _saved = false;
+  bool get saved => _saved;
+}
+
 class _Draft {
+  ChapterSaveReceipt receipt = ChapterSaveReceipt._();
   String text;
   int revision = 0;
   int savedRevision = -1;
@@ -48,7 +56,9 @@ class _Draft {
     : text = snapshot.text,
       expectedSha256 = snapshot.sha256Hex,
       savedRevision = 0,
-      status = SaveStatus.idle;
+      status = SaveStatus.idle {
+    receipt._saved = true;
+  }
 }
 
 /// Owns drafts independently of editor widgets. Failed writes remain retryable;
@@ -71,6 +81,8 @@ class ChapterSaveQueue extends ChangeNotifier {
   bool _notificationPending = false;
 
   String? draftFor(ChapterAddress address) => _drafts[address]?.text;
+  ChapterSaveReceipt? receiptFor(ChapterAddress address) =>
+      _drafts[address]?.receipt;
   SaveStatus statusFor(ChapterAddress address) =>
       _drafts[address]?.status ?? SaveStatus.idle;
   ChapterSaveProblem? problemFor(ChapterAddress address) =>
@@ -190,6 +202,7 @@ class ChapterSaveQueue extends ChangeNotifier {
     if (draft.text != text) {
       draft.text = text;
       draft.revision++;
+      draft.receipt = ChapterSaveReceipt._();
     }
     draft.status =
         draft.problem != null
@@ -238,6 +251,7 @@ class ChapterSaveQueue extends ChangeNotifier {
     }
     while (draft.savedRevision != draft.revision) {
       final revision = draft.revision;
+      final receipt = draft.receipt;
       final text = draft.text;
       draft.status = SaveStatus.saving;
       _changed();
@@ -265,6 +279,7 @@ class ChapterSaveQueue extends ChangeNotifier {
       draft.problem = null;
       draft.expectedSha256 = sha256.convert(utf8.encode(text)).toString();
       draft.savedRevision = revision;
+      receipt._saved = true;
     }
     draft.status = SaveStatus.saved;
     _changed();

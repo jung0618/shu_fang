@@ -6,6 +6,7 @@ import '../services/external_suggestions.dart';
 import '../store/editor_store.dart';
 
 import '../services/chapter_save_queue.dart';
+import '../services/revision_review.dart';
 
 final suggestionOpen = StateProvider.autoDispose
     .family<bool, TextEditingController>((ref, c) => false);
@@ -300,7 +301,19 @@ class _SuggestionStripState extends State<SuggestionStrip> {
   String? baseline;
   TextRange? range;
   String? notice;
-  ({TextRange span, String original, String expected})? lastEdit;
+  final review = RevisionReview();
+  int slot = 0;
+  ({TextRange span, String original, String expected, int slot})? lastEdit;
+
+  ChapterSaveReceipt? _receipt(ChapterSaveReceipt? before) {
+    final current = chapterSaveQueue.receiptFor(widget.address);
+    if (identical(before, current) ||
+        chapterSaveQueue.draftFor(widget.address) != widget.source.text) {
+      return null;
+    }
+    return current;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -392,7 +405,7 @@ class _SuggestionStripState extends State<SuggestionStrip> {
     }
   }
 
-  void _accept(TextRange target, String replacement) {
+  void _accept(TextRange target, String replacement, ExternalSuggestion item) {
     final source = widget.source;
     if (range != target ||
         baseline != source.text ||
@@ -403,10 +416,20 @@ class _SuggestionStripState extends State<SuggestionStrip> {
       return;
     }
     final original = target.textInside(source.text);
+    final before = chapterSaveQueue.receiptFor(widget.address);
     final ok = widget.apply(target, replacement);
     setState(() {
       if (ok) {
+        review.applied(
+          slot,
+          _receipt(before),
+          original: original,
+          proposed: item.after,
+          applied: replacement,
+          resized: original != item.before,
+        );
         lastEdit = (
+          slot: slot,
           span: TextRange(
             start: target.start,
             end: target.start + replacement.length,
@@ -433,8 +456,10 @@ class _SuggestionStripState extends State<SuggestionStrip> {
         !draft.value.composing.isCollapsed) {
       return;
     }
+    final before = chapterSaveQueue.receiptFor(widget.address);
     if (widget.apply(undo.span, undo.original)) {
       setState(() {
+        review.undone(undo.slot, _receipt(before));
         lastEdit = null;
         _load(index, item);
       });
@@ -456,6 +481,7 @@ class _SuggestionStripState extends State<SuggestionStrip> {
             initialized = true;
           }
           final item = items.isEmpty ? null : items[index];
+          if (item != null) slot = items.indexOf(item);
           return ListenableBuilder(
             listenable: Listenable.merge([widget.source, draft]),
             builder: (context, _) {
@@ -472,8 +498,11 @@ class _SuggestionStripState extends State<SuggestionStrip> {
                   selected.end <= source.text.length;
               final current = target?.textInside(source.text);
               final replacement = draft.text;
+              final decision = review.decision(slot);
+              final declined = decision == RevisionDecision.declined;
               final enabled =
                   target != null &&
+                  !declined &&
                   !composing &&
                   replacement.trim().isNotEmpty &&
                   replacement != current;
@@ -518,7 +547,9 @@ class _SuggestionStripState extends State<SuggestionStrip> {
                 if (!help && item != null)
                   FilledButton(
                     onPressed:
-                        enabled ? () => _accept(target, replacement) : null,
+                        enabled
+                            ? () => _accept(target, replacement, item)
+                            : null,
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -563,6 +594,26 @@ class _SuggestionStripState extends State<SuggestionStrip> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           if (help) ...[
+                            if (!review.isEmpty)
+                              ListenableBuilder(
+                                listenable: chapterSaveQueue,
+                                builder:
+                                    (context, _) => Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: 10,
+                                      ),
+                                      child: Text(
+                                        '本轮取舍 · 每条建议只计最后一次选择\n'
+                                        '直接采用 ${review.count(RevisionDecision.direct)}　'
+                                        '改后采用 ${review.count(RevisionDecision.edited)}　'
+                                        '改了范围 ${review.count(RevisionDecision.resized)}　'
+                                        '不用 ${review.count(RevisionDecision.declined)}　'
+                                        '撤回 ${review.count(RevisionDecision.undone)}　'
+                                        '保存未核实 ${review.count(RevisionDecision.unverified)}\n'
+                                        '只统计本次操作，关闭建议栏后清空。不会记为写作偏好。',
+                                      ),
+                                    ),
+                              ),
                             const Text('复制内容仅含通用说明。请单独告知助手要处理的章节。'),
                             TextButton.icon(
                               icon: const Icon(Icons.copy_rounded),
@@ -697,6 +748,18 @@ class _SuggestionStripState extends State<SuggestionStrip> {
                                         _showMark();
                                       },
                                       child: const Text('用正文选区'),
+                                    ),
+                                  if (declined ||
+                                      (target != null && decision == null))
+                                    TextButton(
+                                      onPressed:
+                                          composing
+                                              ? null
+                                              : () => setState(
+                                                () =>
+                                                    review.toggleDecline(slot),
+                                              ),
+                                      child: Text(declined ? '重新考虑' : '这次不用'),
                                     ),
                                 ],
                               ),
