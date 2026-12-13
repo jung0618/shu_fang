@@ -1,3 +1,4 @@
+import '../widgets/external_suggestions_dialog.dart';
 import 'dart:async';
 import '../services/chapter_save_queue.dart';
 import 'package:flutter/material.dart';
@@ -742,7 +743,7 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
       _scheduleAutoSave();
       next.onApplied();
     });
-    return Padding(
+    final manuscript = Padding(
       padding: const EdgeInsets.symmetric(horizontal: S.xxl, vertical: S.lg),
       child: TextField(
         controller: _ctrl,
@@ -793,6 +794,58 @@ class _EditorTextFieldState extends ConsumerState<_EditorTextField> {
         },
       ),
     );
+    if (widget.isSplit) return manuscript;
+    final open = ref.watch(suggestionOpen(_ctrl));
+    return LayoutBuilder(
+      builder:
+          (context, bounds) => Column(
+            children: [
+              Expanded(child: manuscript),
+              if (open)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: bounds.maxHeight * .48,
+                  ),
+                  child: SuggestionStrip(
+                    address: _address,
+                    source: _ctrl,
+                    close:
+                        () =>
+                            ref.read(suggestionOpen(_ctrl).notifier).state =
+                                false,
+                    apply: _replaceSuggestion,
+                  ),
+                ),
+            ],
+          ),
+    );
+  }
+
+  bool _replaceSuggestion(TextRange target, String replacement) {
+    final editor = ref.read(editorControllerProvider);
+    if (!identical(editor?.controller, _ctrl) ||
+        editor?.address != _address ||
+        ref.read(storageRootProvider) != _address.root ||
+        ref.read(currentBookProvider) != _address.book ||
+        ref.read(currentChapterProvider) != _address.chapter ||
+        !_ctrl.value.composing.isCollapsed) {
+      return false;
+    }
+    final text = _ctrl.text.replaceRange(target.start, target.end, replacement);
+    _focus.requestFocus();
+    _ctrl.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(
+        offset: target.start + replacement.length,
+      ),
+    );
+    ref.read(editorTextProvider.notifier).state = text;
+    updateWordCountDebounced(ref, text);
+    ref.read(sameWordHighlightsProvider.notifier).state = [];
+    ref.read(reviewResultProvider.notifier).state = null;
+    ref.read(activeReviewQuestionsProvider.notifier).state = [];
+    _scheduleAutoSave();
+    return true;
   }
 
   void _applyHighlight(

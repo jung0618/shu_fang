@@ -4,150 +4,322 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/external_suggestions.dart';
 import '../store/editor_store.dart';
 
+import '../services/chapter_save_queue.dart';
+
+final suggestionOpen = StateProvider.autoDispose
+    .family<bool, TextEditingController>((ref, c) => false);
+
 void showExternalSuggestions(BuildContext context, WidgetRef ref) {
   final editor = ref.read(editorControllerProvider);
-  if (editor == null) return;
-  final address = editor.address;
-  final snapshot = editor.controller.text;
-  final pending = readSuggestions(address);
-  showDialog<void>(
-    context: context,
-    builder:
-        (context) => Consumer(
-          builder: (context, ref, _) {
-            final current = ref.watch(editorControllerProvider);
-            final valid =
-                current == editor &&
-                ref.watch(storageRootProvider) == address.root &&
-                ref.watch(currentBookProvider) == address.book &&
-                ref.watch(currentChapterProvider) == address.chapter;
-            return AlertDialog(
-              title: const Text('外部建议'),
-              insetPadding: const EdgeInsets.all(16),
-              content: SizedBox(
-                width: 580,
-                height: 490,
-                child:
-                    !valid
-                        ? const Text('章节已切换，请重新打开。')
-                        : ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: editor.controller,
-                          builder: (context, value, _) {
-                            if (value.text != snapshot) {
-                              return const Text('正文已变化，请重新打开。');
-                            }
-                            return FutureBuilder<List<ExternalSuggestion>>(
-                              future: pending,
-                              builder: (context, result) {
-                                if (result.hasError) {
-                                  return const Text(
-                                    '无法读取建议。请核对章节、文件大小和 JSON 格式。',
-                                  );
-                                }
-                                if (!result.hasData) {
-                                  return const Center(
-                                    child: CircularProgressIndicator(),
-                                  );
-                                }
-                                final items = result.data!;
-                                return ListView.builder(
-                                  itemCount: items.length + 1,
-                                  itemBuilder: (context, i) {
-                                    if (i == 0) {
-                                      return Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            items.isEmpty
-                                                ? '本章暂无建议。将文件放到下方位置，再重新打开。'
-                                                : '本章共 ${items.length} 条，按当前正文核对。选中文字即可复制。',
-                                          ),
-                                          ExpansionTile(
-                                            initiallyExpanded: items.isEmpty,
-                                            title: const Text('助手技能与本章投递地址'),
-                                            children: [
-                                              const Text(
-                                                '把技能复制给本机助手，再告诉它要处理哪本书、哪一章。复制内容只含通用说明，不含正文和投递地址。已有建议不会被覆盖。',
-                                              ),
-                                              TextButton.icon(
-                                                icon: const Icon(
-                                                  Icons.copy_rounded,
-                                                ),
-                                                label: const Text('复制书坊技能'),
-                                                onPressed: () async {
-                                                  final messenger =
-                                                      ScaffoldMessenger.of(
-                                                        context,
-                                                      );
-                                                  var message =
-                                                      '已复制，可粘贴给助手或保存为 SKILL.md';
-                                                  try {
-                                                    final skill = await rootBundle
-                                                        .loadString(
-                                                          '.agents/skills/shufang-suggestions/SKILL.md',
-                                                        );
-                                                    await Clipboard.setData(
-                                                      ClipboardData(
-                                                        text: skill,
-                                                      ),
-                                                    );
-                                                  } catch (_) {
-                                                    message = '复制失败，请检查剪贴板后重试。';
-                                                  }
-                                                  if (context.mounted) {
-                                                    messenger.showSnackBar(
-                                                      SnackBar(
-                                                        content: Text(message),
-                                                      ),
-                                                    );
-                                                  }
-                                                },
-                                              ),
-                                              SelectableText(
-                                                suggestionsPath(address),
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      );
-                                    }
-                                    final item = items[i - 1];
-                                    return Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        const Divider(height: 30),
-                                        Text(
-                                          '$i · ${anchorStatus(snapshot, item.before)}',
-                                          style:
-                                              Theme.of(
-                                                context,
-                                              ).textTheme.labelLarge,
-                                        ),
-                                        const SizedBox(height: 8),
-                                        SelectableText('原句　${item.before}'),
-                                        const SizedBox(height: 8),
-                                        SelectableText('建议　${item.after}'),
-                                        const SizedBox(height: 8),
-                                        SelectableText('理由　${item.reason}'),
-                                      ],
-                                    );
-                                  },
-                                );
-                              },
-                            );
-                          },
-                        ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('回到正文'),
+  if (editor != null) {
+    final state = ref.read(suggestionOpen(editor.controller).notifier);
+    state.state = !state.state;
+  }
+}
+
+class SuggestionStrip extends StatefulWidget {
+  const SuggestionStrip({
+    super.key,
+    required this.address,
+    required this.source,
+    required this.close,
+    required this.apply,
+  });
+  final ChapterAddress address;
+  final TextEditingController source;
+  final VoidCallback close;
+  final bool Function(TextRange, String) apply;
+  @override
+  State<SuggestionStrip> createState() => _SuggestionStripState();
+}
+
+class _SuggestionStripState extends State<SuggestionStrip> {
+  late final pending = readSuggestions(widget.address);
+  final draft = TextEditingController();
+  final edits = <int, String>{};
+  int index = 0;
+  bool help = false;
+  String? baseline;
+  TextRange? range;
+  String? notice;
+  ({TextRange span, String original, String expected})? lastEdit;
+  @override
+  void initState() {
+    super.initState();
+    widget.source.addListener(_invalidate);
+  }
+
+  void _invalidate() {
+    if (lastEdit != null && lastEdit!.expected != widget.source.text) {
+      lastEdit = null;
+      if (range == null) notice = '正文已变化，请重新选取原文';
+    }
+    if (baseline != null && widget.source.text != baseline) {
+      baseline = null;
+      range = null;
+      notice = '正文已变化，请重新选取原文';
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.source.removeListener(_invalidate);
+    draft.dispose();
+    super.dispose();
+  }
+
+  void _load(int i, ExternalSuggestion item) {
+    index = i;
+    draft.text = edits[i] ?? item.after;
+    final text = baseline = widget.source.text;
+    final pos = text.indexOf(item.before);
+    range =
+        pos >= 0 && text.indexOf(item.before, pos + 1) < 0
+            ? TextRange(start: pos, end: pos + item.before.length)
+            : null;
+    notice = anchorStatus(text, item.before);
+  }
+
+  bool initialized = false;
+  @override
+  Widget build(BuildContext context) {
+    final address = widget.address;
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: FutureBuilder<List<ExternalSuggestion>>(
+        future: pending,
+        builder: (context, result) {
+          final items = result.data ?? [];
+          if (!initialized && items.isNotEmpty) {
+            _load(0, items.first);
+            initialized = true;
+          }
+          final item = items.isEmpty ? null : items[index];
+          return SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (item != null) ...[
+                      IconButton(
+                        tooltip: '上一条',
+                        onPressed:
+                            index == 0
+                                ? null
+                                : () => setState(
+                                  () => _load(index - 1, items[index - 1]),
+                                ),
+                        icon: const Icon(Icons.chevron_left),
+                      ),
+                      Text('${index + 1} / ${items.length}'),
+                      IconButton(
+                        tooltip: '下一条',
+                        onPressed:
+                            index + 1 >= items.length
+                                ? null
+                                : () => setState(
+                                  () => _load(index + 1, items[index + 1]),
+                                ),
+                        icon: const Icon(Icons.chevron_right),
+                      ),
+                    ],
+                    TextButton(
+                      onPressed: () => setState(() => help = !help),
+                      child: const Text('助手技能与本章投递地址'),
+                    ),
+                    TextButton(
+                      onPressed: widget.close,
+                      child: const Text('回到正文'),
+                    ),
+                  ],
                 ),
+                if (help) ...[
+                  const Text('复制内容仅含通用说明。请单独告知助手要处理的章节。'),
+                  TextButton.icon(
+                    icon: const Icon(Icons.copy_rounded),
+                    label: const Text('复制书坊技能'),
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      var message = '已复制，可粘贴给助手或保存为 SKILL.md';
+                      try {
+                        final skill = await rootBundle.loadString(
+                          '.agents/skills/shufang-suggestions/SKILL.md',
+                        );
+                        await Clipboard.setData(ClipboardData(text: skill));
+                      } catch (_) {
+                        message = '复制失败，请检查剪贴板后重试。';
+                      }
+                      if (context.mounted) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text(message)),
+                        );
+                      }
+                    },
+                  ),
+
+                  SelectableText(suggestionsPath(address)),
+                ] else if (item == null)
+                  Text(
+                    result.hasError
+                        ? '无法读取建议，请核对章节和文件格式。'
+                        : result.hasData
+                        ? '本章暂无建议。投递后重新打开即可查看。'
+                        : '正在读取建议…',
+                  )
+                else
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: widget.source,
+                    builder: (context, value, _) {
+                      final selected = value.selection;
+                      final target = range;
+                      final undo = lastEdit;
+                      final ready =
+                          value.composing.isCollapsed &&
+                          selected.isValid &&
+                          !selected.isCollapsed &&
+                          selected.end <= value.text.length;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text('原句　${item.before}'),
+                          Text(
+                            '理由　${item.reason}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(notice ?? ''),
+                              if (undo != null)
+                                TextButton(
+                                  onPressed:
+                                      !value.composing.isCollapsed
+                                          ? null
+                                          : () {
+                                            if (lastEdit != undo ||
+                                                widget.source.text !=
+                                                    undo.expected ||
+                                                !widget
+                                                    .source
+                                                    .value
+                                                    .composing
+                                                    .isCollapsed) {
+                                              return;
+                                            }
+                                            if (widget.apply(
+                                              undo.span,
+                                              undo.original,
+                                            )) {
+                                              setState(() {
+                                                lastEdit = null;
+                                                _load(index, item);
+                                              });
+                                            }
+                                          },
+                                  child: const Text('撤回本次替换'),
+                                ),
+                              TextButton(
+                                onPressed:
+                                    ready
+                                        ? () => setState(() {
+                                          baseline = value.text;
+                                          range = TextRange(
+                                            start: selected.start,
+                                            end: selected.end,
+                                          );
+                                          notice = '已重新选定';
+                                        })
+                                        : null,
+                                child: const Text('用正文选区'),
+                              ),
+                            ],
+                          ),
+                          if (target != null)
+                            Text('将替换　${target.textInside(value.text)}'),
+                          TextField(
+                            controller: draft,
+                            minLines: 1,
+                            maxLines: 4,
+                            onChanged: (v) => edits[index] = v,
+                            decoration: const InputDecoration(
+                              labelText: '改文',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: draft,
+                              builder:
+                                  (context, edit, _) => FilledButton(
+                                    onPressed:
+                                        target == null ||
+                                                !value.composing.isCollapsed ||
+                                                !edit.composing.isCollapsed ||
+                                                edit.text.trim().isEmpty ||
+                                                edit.text ==
+                                                    target.textInside(
+                                                      value.text,
+                                                    )
+                                            ? null
+                                            : () {
+                                              if (range != target ||
+                                                  baseline !=
+                                                      widget.source.text ||
+                                                  !widget
+                                                      .source
+                                                      .value
+                                                      .composing
+                                                      .isCollapsed ||
+                                                  !draft
+                                                      .value
+                                                      .composing
+                                                      .isCollapsed ||
+                                                  draft.text != edit.text) {
+                                                return;
+                                              }
+                                              final ok = widget.apply(
+                                                target,
+                                                edit.text,
+                                              );
+                                              setState(() {
+                                                if (ok) {
+                                                  lastEdit = (
+                                                    span: TextRange(
+                                                      start: target.start,
+                                                      end:
+                                                          target.start +
+                                                          edit.text.length,
+                                                    ),
+                                                    original: target.textInside(
+                                                      value.text,
+                                                    ),
+                                                    expected:
+                                                        widget.source.text,
+                                                  );
+                                                }
+                                                notice =
+                                                    ok ? '已替换' : '章节状态已变，请重新打开';
+                                                range = null;
+                                                baseline = null;
+                                              });
+                                            },
+                                    child: const Text('替换原文'),
+                                  ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
               ],
-            );
-          },
-        ),
-  );
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
