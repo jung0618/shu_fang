@@ -4,11 +4,11 @@ REM ShuFang Flutter Windows Build Script
 REM Auto-configures D:\ VS2022 Build Tools + Flutter SDK PATH
 REM ============================================================
 
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 
 REM D-drive first strategy - no global PATH pollution
-set "FLUTTER_HOME=D:\flutter"
-set "VS_TOOLS=D:\vs2022cppWindowsBuildTool"
+if not defined FLUTTER_HOME set "FLUTTER_HOME=D:\flutter"
+if not defined VS_TOOLS set "VS_TOOLS=D:\vs2022cppWindowsBuildTool"
 
 REM Verify dependencies
 if not exist "%FLUTTER_HOME%\bin\flutter.bat" (
@@ -25,17 +25,16 @@ set "PATH=%FLUTTER_HOME%\bin;%PATH%"
 set "PATH=%VS_TOOLS%\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64;%PATH%"
 set "PATH=%VS_TOOLS%\Common7\IDE;%VS_TOOLS%\Common7\Tools;%PATH%"
 
-REM Pub cache on D-drive
-if not defined PUB_CACHE set "PUB_CACHE=D:\Hermes\.pub-cache"
-
-REM Enter Flutter project
-cd /d "%~dp0"
+REM Respect explicit cache and reuse the workspace cache when present.
+cd /d "%~dp0" || exit /b 1
+if not defined PUB_CACHE if exist "..\.pub-cache\" for %%I in ("..\.pub-cache") do set "PUB_CACHE=%%~fI"
+if not defined PUB_CACHE set "PUB_CACHE=%CD%\.pub-cache"
 
 echo ============================================================
 echo  ShuFang Flutter Windows Build
-echo  Flutter: %FLUTTER_HOME%
-echo  VS Tools: %VS_TOOLS%
-echo  PUB_CACHE: %PUB_CACHE%
+echo  Flutter: "%FLUTTER_HOME%"
+echo  VS Tools: "%VS_TOOLS%"
+echo  PUB_CACHE: "%PUB_CACHE%"
 echo ============================================================
 
 REM Default release mode
@@ -56,5 +55,5 @@ if %ERRORLEVEL% NEQ 0 (
 
 echo.
 echo [OK] Build success
-echo Output: %~dp0build\windows\x64\runner\Release\shufang_flutter.exe
+echo Output directory: "%~dp0build\windows\x64\runner"
 endlocal

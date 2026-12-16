@@ -35,3 +35,11 @@ $env:PUB_CACHE = 'D:\pub-cache'
 稿件、小说数据集、训练产物、密钥、模型缓存、调用日志和个人配置均不属于公开源码。此仓库只接收审核过的代码、构建配置与明确的测试样例；旧工作目录的 Git 历史不直接导入。
 
 这是开发审阅阶段的源码，正式开源发行及素材授权核对仍在推进。
+
+## 参与开发
+
+[贡献指南](CONTRIBUTING.md) · [问题反馈模板](.github/ISSUE_TEMPLATE/bug_report.md) · [PR 模板](.github/pull_request_template.md)
+
+Windows 构建脚本接受 `FLUTTER_HOME`、`VS_TOOLS` 和 `PUB_CACHE`。未指定缓存时优先复用上级目录已有的 `.pub-cache`，否则使用客户端目录内的缓存。仓库可以放在任意可写目录。
+
+移动源码前先确认原工作区位置。如果使用默认发现的旧工作区，请在下一次启动前将 `HERMES_STORAGE_ROOT` 指向原数据所在的目录。保留原目录，核对书架、章节和历史记录后再决定是否迁移数据。

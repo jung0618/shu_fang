@@ -61,3 +61,12 @@ app.*.map.json
 .env.*
 *.pem
 *.key
+
+# Local engine credentials, workspace data and SQLite sidecars
+.auth_token
+shufang_storage/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
